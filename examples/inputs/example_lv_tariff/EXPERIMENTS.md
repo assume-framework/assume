@@ -122,7 +122,16 @@ and dynamic fee design, and — since the fee and the capacity charge are billed
 the whole connection, which is what the DSO meters — it is also part of the
 volumetric fee and of the aggregator peak. It is *not* part of the EV energy
 bill, which settles only what the vehicles drew on the EOM. The `config.yaml`
-study cases follow the same convention through `ev_background_load_mw`.
+study cases follow the same convention through `ev_background_load`. A number
+there is a flat background of that many MW; a string names a `forecasts_df.csv`
+column that the loader attaches to every vehicle in the portfolio, for a
+background that varies over the day (leave the column unprefixed so a single
+series serves the whole connection). The distinction matters for peaks: a flat
+background shifts every hour's effective price by the same amount and so bites
+only through the limit and the capacity charge, while a background that peaks
+when the cars plug in decides which hours bind at all. The shipped cases stay
+flat so their peaks remain comparable with the Building path, which carries the
+same 0.005 MW as `aggregator_load_profile`.
 
 Peak rates are EUR/MW **for the entire four-day experiment**, not annual rates.
 Do not compare them with annual EUR/kW tariffs without converting both unit and
@@ -441,8 +450,9 @@ TOU and scarcity-step GridTariff announcements. Its `capacity_tariff` is a
 volumetric scarcity step, **not** a billing-period peak charge or hard limit.
 
 `EVPortfolioStrategy` now also accepts `ev_import_limit_mw`,
-`ev_export_limit_mw`, `ev_peak_price` and `ev_observed_peak_mw`. Its `optimize`
-method accepts timestamp-keyed `grid_fees` and `background_load` profiles.
+`ev_export_limit_mw`, `ev_peak_price`, `ev_observed_peak_mw` and
+`ev_background_load`. Its `optimize` method accepts timestamp-keyed
+`grid_fees` and `background_load` profiles.
 Limits constrain signed portfolio power plus background; import fees and peak
 pricing use positive net portfolio import. This is one connection constraint,
 not an AC load flow or a model of multiple internal lines, voltage or losses.

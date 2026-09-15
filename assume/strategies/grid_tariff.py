@@ -41,12 +41,21 @@ class GridFeeDsoStrategy(MinMaxStrategy):
     ``grid_fee_base + grid_fee_scarcity`` which only clears once announced
     demand exceeds the headroom.
 
+    ``grid_fee_trafo_rating`` makes that headroom time-varying instead of fixed: it
+    is derived from ``unit.forecaster.transformer_utilisation`` (see
+    :class:`~assume.common.forecaster.DsoForecaster`).  Since the headroom is a
+    quantity rather than a price, the cleared fee still depends on the demand
+    actually announced.
+
     Args:
         grid_fee_base: Baseline network fee in EUR/MWh charged up to the headroom.
         grid_fee_scarcity: Adder in EUR/MWh on top of the baseline for demand
-            beyond the headroom. Ignored when ``grid_fee_headroom`` is None.
-        grid_fee_headroom: Volume in MW available at the baseline fee, normally
-            ``s_nom - forecast_inflexible_load``. None means "no scarcity step".
+            beyond the headroom. Ignored when there is no headroom at all.
+        grid_fee_headroom: Fixed volume in MW available at the baseline fee.
+            None means "no scarcity step". Mutually exclusive with
+            ``grid_fee_trafo_rating``.
+        grid_fee_trafo_rating: Transformer rating in MW.  When set, the headroom
+            becomes ``rating * (1 - transformer_utilisation)``, floored at zero.
         grid_fee_peak_adder: Time-of-use adder in EUR/MWh applied to every block
             during ``grid_fee_peak_hours``.
         grid_fee_peak_hours: Hours of the day the adder applies to, e.g.
@@ -66,6 +75,7 @@ class GridFeeDsoStrategy(MinMaxStrategy):
         grid_fee_base: float = 0.0,
         grid_fee_scarcity: float = 0.0,
         grid_fee_headroom: float | None = None,
+        grid_fee_trafo_rating: float | None = None,
         grid_fee_peak_adder: float = 0.0,
         grid_fee_peak_hours: str | list[int] | None = None,
         **kwargs,
@@ -73,9 +83,20 @@ class GridFeeDsoStrategy(MinMaxStrategy):
         super().__init__(*args, **kwargs)
         self.grid_fee_base = float(grid_fee_base)
         self.grid_fee_scarcity = float(grid_fee_scarcity)
+        if grid_fee_headroom is not None and grid_fee_trafo_rating is not None:
+            raise ValueError(
+                "grid_fee_headroom and grid_fee_trafo_rating are mutually exclusive"
+            )
         self.grid_fee_headroom = (
             None if grid_fee_headroom is None else float(grid_fee_headroom)
         )
+        self.grid_fee_trafo_rating = (
+            None if grid_fee_trafo_rating is None else float(grid_fee_trafo_rating)
+        )
+        if self.grid_fee_trafo_rating is not None and not (
+            self.grid_fee_trafo_rating > 0
+        ):
+            raise ValueError("grid_fee_trafo_rating must be positive")
         self.grid_fee_peak_adder = float(grid_fee_peak_adder)
         if grid_fee_peak_hours is None:
             self.grid_fee_peak_hours = set()
@@ -95,10 +116,25 @@ class GridFeeDsoStrategy(MinMaxStrategy):
     def headroom_at(self, unit: BaseUnit, start) -> float | None:
         """Headroom in MW offered at the baseline fee for the product at *start*.
 
-        Extension point: a subclass reading ``unit.forecaster.residual_load`` can
-        make the headroom time-varying without touching the bid construction.
+        Without ``grid_fee_trafo_rating`` this is the constant ``grid_fee_headroom``
+        (possibly None, meaning no scarcity step at all).  With it, the headroom is
+        ``rating * (1 - utilisation)`` at the unit's node, floored at zero.
+
+        Raises:
+            ValueError: If a rating is configured but the unit's forecaster carries
+                no ``transformer_utilisation`` for its node.
         """
-        return self.grid_fee_headroom
+        if self.grid_fee_trafo_rating is None:
+            return self.grid_fee_headroom
+
+        utilisation = getattr(unit.forecaster, "transformer_utilisation", None) or {}
+        series = utilisation.get(f"{unit.node}_transformer_utilisation")
+        if series is None:
+            raise ValueError(
+                f"grid_fee_trafo_rating is set but {unit.id} has no "
+                f"transformer_utilisation forecast for node {unit.node}"
+            )
+        return max(0.0, self.grid_fee_trafo_rating * (1.0 - float(series.at[start])))
 
     def calculate_bids(
         self,

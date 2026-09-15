@@ -51,7 +51,7 @@ bidding_strategy_params:
 ```
 
 All study cases share one `&ev_defaults` block (`ev_look_ahead_horizon`,
-`ev_background_load_mw`) merged in with `<<: *ev_defaults`, so the fleet, the
+`ev_background_load`) merged in with `<<: *ev_defaults`, so the fleet, the
 connection and the planning window are one physical setup throughout and the
 cases differ only in the mechanism being tested.
 
@@ -222,12 +222,13 @@ directly in `bidding_strategy_params`:
 bidding_strategy_params:
   ev_import_limit_mw: 0.025       # the connection's own rating
   ev_export_limit_mw: 0.025
-  ev_background_load_mw: 0.005    # other load behind the same meter
+  ev_background_load: 0.005       # other load behind the same meter
+                                  # (a string here names a forecasts_df column)
   ev_peak_price: 1000.0           # EUR/MW on the peak hour of the run
   ev_observed_peak_mw: 0.02       # free allowance: only the rise above it is charged
 ```
 
-`ev_background_load_mw` is not an EV and is never dispatched, but it occupies the
+`ev_background_load` is not an EV and is never dispatched, but it occupies the
 connection, so the limits, the grid fee and the capacity charge all see it. Quote
 the connection's real rating in the limits and put the other load here rather
 than netting it off by hand.

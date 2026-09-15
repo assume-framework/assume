@@ -38,7 +38,14 @@ no_tariff:
     # limits the connection, so it cannot move a single MWh; it is a reporting
     # quantity that keeps the peak comparable. In the tariff and capacity cases
     # below it does change the schedule.
-    ev_background_load_mw: 0.005
+    #
+    # Named rather than numeric, so the aggregator's MILP, the Building's
+    # inflexible demand and the `household_lv` unit the DSO forecasts all read
+    # one series. It is evening-peaking with a 0.005 MW daily mean: a flat
+    # background shifts every hour's effective price equally and nearly cancels
+    # out of the arbitrage, which would leave a load-dependent tariff carrying no
+    # information the clock does not already have.
+    ev_background_load: aggregator_load_profile
 
   markets_config:
     EOM: &eom
@@ -172,6 +179,45 @@ capacity_tariff:
     GridTariff: *grid_tariff
 
 # ---------------------------------------------------------------------------
+# Load-dependent fee: the same two-block curve as `capacity_tariff`, but the
+# headroom is what the transformer has left after the household load rather than
+# a constant. The DSO forecasts `transformer_utilisation` at its own node - see
+# DsoForecaster - and offers `rating * (1 - utilisation)` at the baseline.
+#
+# The contrast with `tou_tariff` is the point. A time-of-use fee is a function
+# of the clock alone, so the fleet can plan around it exactly and the DSO learns
+# nothing from what the fleet does. Here the *quantity* offered cheap is
+# forecast-driven but the published price still depends on how much withdrawal
+# the aggregators announced, so the same clock hour can clear either block on
+# different days.
+#
+# `grid_fee_trafo_rating` is the `constrained` case's 0.025 MW rating, which
+# makes the two a price-signal-versus-hard-limit comparison on one transformer.
+# ---------------------------------------------------------------------------
+dynamic_tariff:
+  start_date: 2019-03-01 00:00
+  end_date: 2019-03-05 00:00
+  time_step: 1h
+  save_frequency_hours: 24
+  residential_dsm_units: null
+  electric_vehicle_units: electric_vehicle_units.csv
+
+  forecast_algorithms:
+    update_price: price_plus_grid_fee
+
+  bidding_strategy_params:
+    <<: *ev_defaults
+    grid_fee_base: 30.0
+    grid_fee_scarcity: 400.0
+    # Deliberately no grid_fee_peak_adder/grid_fee_peak_hours: the whole point is
+    # that the time variation comes from the headroom, not from an hour list.
+    grid_fee_trafo_rating: 0.025
+
+  markets_config:
+    EOM: *eom
+    GridTariff: *grid_tariff
+
+# ---------------------------------------------------------------------------
 # The same time-of-use fee, but announced one hour at a time instead of a whole
 # day. Only about three hours of each planning window then carry a published
 # fee; the rest persists the most recently published value, so the fee is flat
@@ -254,10 +300,19 @@ tou_tariff_daily_announcement:
 # The connection is physically limited. No fee at all - the aggregator simply
 # may not draw more than the transformer can carry, and may not push more back.
 #
-# `ev_background_load_mw` is the other load behind the same meter (lighting,
-# heat pumps, whatever is not an EV). It is never dispatched, but it occupies
-# the connection, so quote the connection's own rating in the two limits and
-# leave the arithmetic to the optimiser.
+# `ev_background_load` is the other load behind the same meter (lighting, heat
+# pumps, whatever is not an EV). It is never dispatched, but it occupies the
+# connection, so quote the connection's own rating in the two limits and leave
+# the arithmetic to the optimiser.
+#
+# A number is that many MW in every step; a string names a `forecasts_df.csv`
+# column carrying a background that varies over the day (leave that column
+# unprefixed so one series serves the whole connection). It is flat here so
+# peaks stay comparable with the Building path, which carries the same 0.005 MW
+# as `aggregator_load_profile`. The shape matters: a flat background shifts
+# every hour's effective price alike and so bites only through the limit and
+# the peak, while a background that peaks in the evening - when the cars plug
+# in - decides which hours bind at all.
 #
 # Six EVs charging together want 6 x 0.011 = 0.066 MW; `no_tariff` peaks around
 # 0.044 MW. A 0.025 MW connection carrying 0.005 MW of other load leaves 0.020 MW
@@ -391,6 +446,8 @@ building_no_tariff:
   save_frequency_hours: 24
   electric_vehicle_units: null    # the same six vehicles, as building components
   residential_dsm_units: residential_dsm_units.csv
+  # The building already carries this load as its own inflexible demand.
+  demand_units: demand_units_building.csv
 
   markets_config:
     EOM: *eom
@@ -427,6 +484,8 @@ building_tou_tariff:
   save_frequency_hours: 24
   electric_vehicle_units: null
   residential_dsm_units: residential_dsm_units.csv
+  # The building already carries this load as its own inflexible demand.
+  demand_units: demand_units_building.csv
 
   forecast_algorithms:
     update_price: price_plus_grid_fee
@@ -487,6 +546,8 @@ building_no_tariff_prosumer:
   save_frequency_hours: 24
   electric_vehicle_units: null
   residential_dsm_units: residential_dsm_units_prosumer.csv
+  # The building already carries this load as its own inflexible demand.
+  demand_units: demand_units_building.csv
 
   markets_config:
     EOM: *eom
@@ -499,6 +560,8 @@ building_tou_tariff_prosumer:
   save_frequency_hours: 24
   electric_vehicle_units: null
   residential_dsm_units: residential_dsm_units_prosumer.csv
+  # The building already carries this load as its own inflexible demand.
+  demand_units: demand_units_building.csv
 
   forecast_algorithms:
     update_price: price_plus_grid_fee

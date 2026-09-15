@@ -24,6 +24,7 @@ from assume.common.forecaster import (
     CustomUnitForecaster,
     DemandForecaster,
     DsmUnitForecaster,
+    DsoForecaster,
     ExchangeForecaster,
     HydrogenForecaster,
     PowerplantForecaster,
@@ -709,6 +710,10 @@ def load_config_and_create_forecaster(
     )
     unit_forecasts: dict[str, UnitForecaster] = {}
     if electric_vehicle_units is not None:
+        # Optional extra forecast column attached to every vehicle by name.
+        background_column = config.get("bidding_strategy_params", {}).get(
+            "ev_background_load"
+        )
         for id, ev in electric_vehicle_units.iterrows():
             plug = get_unit_forecast_column(forecasts_df, id, "availability_profile")
             trip = get_unit_forecast_column(forecasts_df, id, "trip_energy_consumption")
@@ -724,9 +729,23 @@ def load_config_and_create_forecaster(
                 ),
             )
             unit_forecasts[id].trip_energy_consumption = trip
+            if isinstance(background_column, str):
+                background = get_unit_forecast_column(
+                    forecasts_df, id, background_column
+                )
+                if background is None:
+                    raise ValueError(
+                        f"EV {id} requires the {background_column} forecast "
+                        "declared by ev_background_load"
+                    )
+                setattr(unit_forecasts[id], background_column, background)
     if powerplant_units is not None:
+        # Grid operator units get a DsoForecaster when a transformer rating is given.
+        trafo_rating = config.get("bidding_strategy_params", {}).get(
+            "grid_fee_trafo_rating"
+        )
         for id, plant in powerplant_units.iterrows():
-            unit_forecasts[id] = PowerplantForecaster(
+            forecaster_kwargs = dict(
                 index=shared_unit_index,
                 availability=availability.get(id, pd.Series(1.0, index, name=id)),
                 fuel_prices=fuel_prices_df,
@@ -734,6 +753,12 @@ def load_config_and_create_forecaster(
                     forecast_algorithms, plant
                 ),
             )
+            if plant.get("technology") == "grid_operator" and trafo_rating is not None:
+                unit_forecasts[id] = DsoForecaster(
+                    trafo_rating=trafo_rating, **forecaster_kwargs
+                )
+            else:
+                unit_forecasts[id] = PowerplantForecaster(**forecaster_kwargs)
     if demand_units is not None:
         for id, demand in demand_units.iterrows():
             unit_forecasts[id] = DemandForecaster(

@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from assume.common.fast_pandas import FastSeries
 from assume.common.forecaster import UnitForecaster
 from assume.common.market_objects import MarketConfig
 from assume.common.utils import datetime2timestamp
@@ -136,6 +137,7 @@ def test_contracted_capacity_allows_cheap_charging_up_to_threshold():
         {"ev_import_limit_mw": -1},
         {"ev_peak_price": float("nan")},
         {"ev_export_limit_mw": float("inf")},
+        {"ev_background_load": -1},
     ],
 )
 def test_invalid_portfolio_limits(params):
@@ -544,7 +546,7 @@ def test_unmodelled_storage_limits_are_rejected(params):
 
 
 def test_declared_background_load_reaches_the_simulation_path():
-    """`ev_background_load_mw` has to bind in calculate_bids, not only in a
+    """`ev_background_load` has to bind in calculate_bids, not only in a
     direct optimize() call from the offline harness.
 
     A connection limit that the vehicles alone can respect, but that the whole
@@ -563,7 +565,7 @@ def test_declared_background_load_reaches_the_simulation_path():
     strategy = EVPortfolioStrategy(
         ev_horizon_mode="perfect_foresight",
         ev_import_limit_mw=limit,
-        ev_background_load_mw=background,
+        ev_background_load=background,
     )
     bids = strategy.calculate_bids(_operator([unit], unit.index[0]), market, products)
     charging = [-b["volume"] for b in bids]
@@ -580,9 +582,167 @@ def test_background_load_raises_the_realised_peak_floor():
     unit.max_power_discharge = 0
     unit.outputs["energy"].at[unit.index[0]] = -0.4
     bare = EVPortfolioStrategy(ev_peak_price=1e4)
-    metered = EVPortfolioStrategy(ev_peak_price=1e4, ev_background_load_mw=0.1)
+    metered = EVPortfolioStrategy(ev_peak_price=1e4, ev_background_load=0.1)
     assert bare._realised_peak([unit], unit.index[2]) == pytest.approx(0.4)
     assert metered._realised_peak([unit], unit.index[2]) == pytest.approx(0.5)
+
+
+def _attach_background(units, name, values):
+    """Give every vehicle the same connection-level background series."""
+    for unit in units:
+        setattr(unit.forecaster, name, FastSeries(index=unit.index, value=list(values)))
+
+
+def _charging_by_hour(strategy, unit):
+    market = MarketConfig(
+        market_id="EOM",
+        product_type="energy",
+        maximum_bid_price=3000,
+        minimum_bid_price=-500,
+    )
+    products = [(t, t + unit.index.freq, None) for t in unit.index[1:]]
+    bids = strategy.calculate_bids(_operator([unit], unit.index[0]), market, products)
+    return {b["start_time"]: -b["volume"] for b in bids}
+
+
+def test_variable_background_load_moves_which_hour_the_limit_binds():
+    """The point of a profile rather than a constant.
+
+    A flat background shifts every hour alike, so the fleet still buys the whole
+    requirement in the cheapest hour.  A background that peaks in that very hour
+    leaves less of the connection for the cars and pushes the energy elsewhere -
+    which is the coincidence a flat mean cannot represent, even at equal mean.
+    """
+    limit, needed = 0.5, 0.4
+
+    def plan(**background):
+        unit = vehicle(
+            prices=(50, 10, 100, 100), availability=(1, 1, 1, 1), trips=(0,) * 4
+        )
+        unit.max_power_discharge = 0
+        profile = background.pop("profile", None)
+        if profile is not None:
+            _attach_background([unit], "connection_load", profile)
+        strategy = EVPortfolioStrategy(
+            ev_horizon_mode="perfect_foresight",
+            ev_import_limit_mw=limit,
+            ev_terminal_soc=0.9,
+            **background,
+        )
+        return unit, _charging_by_hour(strategy, unit)
+
+    # Same mean background either way; only its shape differs.
+    unit, flat = plan(ev_background_load=0.1)
+    cheapest = unit.index[1]
+    assert flat[cheapest] == pytest.approx(limit - 0.1)
+    assert sum(flat.values()) == pytest.approx(needed)
+
+    unit, peaked = plan(
+        ev_background_load="connection_load", profile=(0.0, 0.4, 0.0, 0.0)
+    )
+    assert peaked[cheapest] == pytest.approx(limit - 0.4)
+    # The requirement does not go away, it moves to hours the background leaves free.
+    assert sum(peaked.values()) == pytest.approx(needed)
+
+
+def test_variable_background_peaks_the_connection_where_it_coincides():
+    """`_realised_peak` has to add the background step by step.
+
+    Adding a scalar to the fleet's own maximum finds the hour the fleet peaked;
+    the DSO bills the hour the *connection* peaked, and with a varying
+    background those are different hours.
+    """
+    unit = vehicle(prices=(10, 10, 10, 10), availability=(1, 1, 1, 1), trips=(0,) * 4)
+    unit.outputs["energy"].at[unit.index[0]] = -0.4
+    unit.outputs["energy"].at[unit.index[1]] = -0.1
+    _attach_background([unit], "connection_load", (0.0, 0.5, 0.0, 0.0))
+    strategy = EVPortfolioStrategy(
+        ev_peak_price=1e4, ev_background_load="connection_load"
+    )
+    # Fleet peak is 0.4 in hour 0; connection peak is 0.1 + 0.5 in hour 1.
+    assert strategy._realised_peak([unit], unit.index[2]) == pytest.approx(0.6)
+
+
+def test_background_load_column_must_be_named():
+    with pytest.raises(ValueError, match="column must be named"):
+        EVPortfolioStrategy(ev_background_load="")
+
+
+def test_background_load_profile_must_be_declared_on_every_vehicle():
+    unit = vehicle(prices=(10, 10, 10, 10), availability=(1, 1, 1, 1), trips=(0,) * 4)
+    strategy = EVPortfolioStrategy(ev_background_load="connection_load")
+    with pytest.raises(ValueError, match="missing from the forecast"):
+        strategy._background([unit], list(unit.index))
+
+
+def test_background_load_profile_must_agree_across_the_connection():
+    """A ``{unit_id}_`` prefixed column beats the shared one, so per-vehicle
+    background is easy to declare by accident and has to be rejected rather than
+    silently meaning one connection per car."""
+    first = vehicle(prices=(10, 10, 10, 10), availability=(1, 1, 1, 1), trips=(0,) * 4)
+    second = vehicle(prices=(10, 10, 10, 10), availability=(1, 1, 1, 1), trips=(0,) * 4)
+    second.id = "ev2"
+    _attach_background([first], "connection_load", (0.1, 0.1, 0.1, 0.1))
+    _attach_background([second], "connection_load", (0.2, 0.2, 0.2, 0.2))
+    strategy = EVPortfolioStrategy(ev_background_load="connection_load")
+    with pytest.raises(ValueError, match="differs between vehicles"):
+        strategy._background([first, second], list(first.index))
+
+
+def test_background_load_profile_rejects_impossible_values():
+    unit = vehicle(prices=(10, 10, 10, 10), availability=(1, 1, 1, 1), trips=(0,) * 4)
+    _attach_background([unit], "connection_load", (0.1, -0.1, 0.1, 0.1))
+    strategy = EVPortfolioStrategy(ev_background_load="connection_load")
+    with pytest.raises(ValueError, match="finite/nonnegative"):
+        strategy._background([unit], list(unit.index))
+
+
+def test_background_load_profile_reaches_the_simulation_path():
+    """The declared column has to be attached to the vehicles' forecasters by the
+    CSV loader, or the strategy would look for a series nobody supplied.
+
+    Every study case names `aggregator_load_profile`, so this also pins that the
+    portfolio optimises against the shaped background rather than a flat number -
+    which is what a load-dependent tariff needs in order to carry information the
+    clock does not already have.
+    """
+    from assume.scenario.loader_csv import (
+        load_config_and_create_forecaster,
+        setup_world,
+    )
+    from assume.world import World
+
+    root = Path(__file__).parent.parent / "examples" / "inputs" / "example_lv_tariff"
+
+    world = World()
+    world.scenario_data = load_config_and_create_forecaster(
+        inputs_path=str(root.parent),
+        scenario="example_lv_tariff",
+        study_case="constrained",
+    )
+    setup_world(world)
+    world._validate_setup()
+
+    operator = next(
+        op
+        for op in world.unit_operators.values()
+        if op.units
+        and all(isinstance(u, ElectricVehicleUnit) for u in op.units.values())
+    )
+    strategy = operator.portfolio_strategies["EOM"]
+    assert strategy.background_load == "aggregator_load_profile"
+    units = list(operator.units.values())
+    times = list(units[0].index)[:4]
+
+    expected = pd.read_csv(root / "forecasts_df.csv", index_col=0)[
+        "aggregator_load_profile"
+    ]
+    assert strategy._background(units, times) == pytest.approx(
+        list(expected.to_numpy()[:4])
+    )
+    # The shape is the whole point; a flat profile would make the load-dependent
+    # tariff a relabelled time-of-use fee.
+    assert expected.max() > 1.5 * expected.min()
 
 
 @pytest.mark.parametrize(
@@ -616,7 +776,7 @@ def test_new_study_cases_load_and_reach_the_strategy(case, operators):
     assert sum(len(op.units) for op in ev_operators) == 6
     strategy = ev_operators[0].portfolio_strategies["EOM"]
     assert isinstance(strategy, EVPortfolioStrategy)
-    assert strategy.background_load == pytest.approx(0.005)
+    assert strategy.background_load == "aggregator_load_profile"
     if case == "constrained":
         assert strategy.import_limit == pytest.approx(0.025)
         assert strategy.export_limit == pytest.approx(0.025)
@@ -649,7 +809,7 @@ def test_every_tariff_case_announces_the_full_day():
         if case.get("residential_dsm_units"):
             continue
         params = case.get("bidding_strategy_params", {})
-        assert params.get("ev_background_load_mw") == 0.005, name
+        assert params.get("ev_background_load") == "aggregator_load_profile", name
         # Every case plans over the same window, or the cases are not comparable.
         assert params.get("ev_look_ahead_horizon") == "27h", name
         tariff = case["markets_config"].get("GridTariff")
@@ -695,10 +855,17 @@ def test_building_cases_share_the_connection_and_the_planning_window():
         building = units.name.dropna().iloc[0]
         # Same 27h planning window as ev_look_ahead_horizon above.
         assert units.look_ahead_horizon.dropna().iloc[0] == "27h", name
-        # Same 0.005 MW of other load behind the same meter as
-        # ev_background_load_mw above, expressed as the building's own demand.
+        # The same other load behind the same meter as ev_background_load above,
+        # expressed as the building's own demand. Both paths read one column, so
+        # the connection is one physical thing across the whole comparison.
         load = forecasts[f"{building}_load_profile"]
-        assert (load == 0.005).all(), name
+        assert load.mean() == pytest.approx(0.005), name
+        # The building already buys this load itself, so its demand file must not
+        # also carry the `household_lv` unit the EV cases put on the feeder for
+        # the DSO to forecast - otherwise the same load is bought twice.
+        assert case.get("demand_units") == "demand_units_building.csv", name
+        household = pd.read_csv(root / "demand_units_building.csv", index_col=0)
+        assert "household_lv" not in household.index, name
         # A building case must not also carry EV units, or the fleet is doubled.
         assert case.get("electric_vehicle_units") is None, name
 

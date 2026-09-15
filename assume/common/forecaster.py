@@ -458,6 +458,109 @@ class PowerplantForecaster(UnitForecaster):
         return self.fuel_prices[fuel]
 
 
+class DsoForecaster(PowerplantForecaster):
+    """Forecaster for a grid operator unit.
+
+    Extends :class:`PowerplantForecaster` with one node-wise metric,
+    ``transformer_utilisation``: the share of the transformer rating taken by the
+    non-flexible load at a node. The rating is held here so that forecast and
+    strategy share a single source for it.
+
+    Attributes:
+        trafo_rating (float): Transformer rating in MW.
+        transformer_utilisation (dict[str, ForecastSeries]): Map of
+            ``{node}_transformer_utilisation`` to forecast series.
+    """
+
+    def __init__(
+        self,
+        index: ForecastIndex,
+        trafo_rating: float,
+        fuel_prices: dict[str, ForecastSeries] = None,
+        market_prices: dict[str, ForecastSeries] = None,
+        residual_load: dict[str, ForecastSeries] = None,
+        availability: ForecastSeries = 1,
+        forecast_algorithms: dict[str, str] = {},
+        forecast_registries: dict[str, dict] = None,
+    ):
+        super().__init__(
+            index=index,
+            fuel_prices=fuel_prices,
+            availability=availability,
+            forecast_algorithms=forecast_algorithms,
+            forecast_registries=forecast_registries,
+            market_prices=market_prices,
+            residual_load=residual_load,
+        )
+        self.trafo_rating = float(trafo_rating)
+        if self.trafo_rating != self.trafo_rating or self.trafo_rating <= 0:
+            raise ValidationError(
+                message="Transformer rating must be finite and positive",
+                field="trafo_rating",
+            )
+        self.transformer_utilisation: dict[str, ForecastSeries] = {}
+
+    def preprocess(
+        self,
+        units: list[BaseUnit],
+        market_configs: list[MarketConfig],
+        forecast_df: ForecastSeries = None,
+        initializing_unit: BaseUnit = None,
+    ):
+        """Prepare intermediate data, including the transformer rating.
+
+        Algorithm keys (defaults):
+            - ``preprocess_transformer_utilisation`` (``transformer_utilisation_rating``)
+        """
+        super().preprocess(units, market_configs, forecast_df, initializing_unit)
+
+        transformer_preprocess_algorithm_name = self.forecast_algorithms.get(
+            "preprocess_transformer_utilisation", "transformer_utilisation_rating"
+        )
+        transformer_preprocess_algorithm = self._registries["preprocess"].get(
+            transformer_preprocess_algorithm_name
+        )
+        self.preprocess_information["transformer_utilisation"] = (
+            transformer_preprocess_algorithm(
+                self.index, units, market_configs, forecast_df, initializing_unit
+            )
+        )
+
+    def initialize(
+        self,
+        units: list[BaseUnit],
+        market_configs: list[MarketConfig],
+        forecast_df: ForecastSeries = None,
+        initializing_unit: BaseUnit = None,
+    ):
+        """Initialize price / residual load (parent) and ``transformer_utilisation``.
+
+        Algorithm keys (defaults):
+            - ``transformer_utilisation`` (``transformer_utilisation_naive_forecast``)
+        """
+        super().initialize(units, market_configs, forecast_df, initializing_unit)
+
+        transformer_forecast_algorithm_name = self.forecast_algorithms.get(
+            "transformer_utilisation", "transformer_utilisation_naive_forecast"
+        )
+        transformer_forecast_algorithm = self._registries["init"].get(
+            transformer_forecast_algorithm_name
+        )
+        if transformer_forecast_algorithm is not None:  # None means keep existing
+            self.transformer_utilisation = calculate_node_wise_forecasts(
+                self.index,
+                units,
+                market_configs,
+                transformer_forecast_algorithm,
+                forecast_df,
+                self.preprocess_information["transformer_utilisation"],
+                prefix="transformer_utilisation",
+            )
+            self.transformer_utilisation = self._dict_to_series(
+                self.transformer_utilisation
+            )
+
+
 class DsmUnitForecaster(UnitForecaster):
     """Forecaster for demand side management (DSM) units.
 

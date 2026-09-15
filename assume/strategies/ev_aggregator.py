@@ -69,6 +69,10 @@ bill the peak that the transformer actually sees.  Folding the fee into each
 vehicle's price forecast instead (:func:`price_plus_grid_fee`) cannot express
 either property, so :meth:`calculate_bids` reads the announced fee itself and
 takes the price from :func:`grid_fee_free_price` to avoid charging it twice.
+
+``ev_background_load`` accepts a constant or a profile: a number is that many
+MW in every step, a string names a forecast series carried on the vehicles'
+forecasters.
 """
 
 import logging
@@ -145,12 +149,14 @@ class EVPortfolioStrategy(UnitOperatorStrategy):
             vehicle's ``initial_soc``.
         ev_import_limit_mw: Connection import limit, MW.  ``None`` disables it.
         ev_export_limit_mw: Connection export limit, MW.  ``None`` disables it.
-        ev_background_load_mw: Constant exogenous load behind the same
-            connection, MW, positive for consumption.  It is not an EV and is
-            never dispatched, but it occupies the connection, so the limits, the
-            grid fee and the capacity charge all see it.  Quote the connection's
-            own rating in the two limits and put the other load here rather than
-            netting it off by hand.
+        ev_background_load: Exogenous load behind the same connection, MW,
+            positive for consumption.  A number is a flat profile at that many
+            MW; a string names a per-timestep series carried on the vehicles'
+            forecasters, attached by the CSV loader from the ``forecasts_df``
+            column of that name (leave it unprefixed so one series serves the
+            whole connection).  It is never dispatched, but it occupies the
+            connection, so the limits, the grid fee and the capacity charge all
+            see it.
         ev_peak_price: Capacity charge on the peak net import, EUR/MW.
         ev_observed_peak_mw: Peak already billed in the current billing period.
             In :meth:`calculate_bids` the peak realised so far in the simulation
@@ -171,7 +177,7 @@ class EVPortfolioStrategy(UnitOperatorStrategy):
         ev_terminal_soc=None,
         ev_import_limit_mw=None,
         ev_export_limit_mw=None,
-        ev_background_load_mw=0.0,
+        ev_background_load=0.0,
         ev_peak_price=0.0,
         ev_observed_peak_mw=0.0,
         ev_solver="appsi_highs",
@@ -199,13 +205,22 @@ class EVPortfolioStrategy(UnitOperatorStrategy):
         self.terminal_soc = ev_terminal_soc
         self.import_limit = ev_import_limit_mw
         self.export_limit = ev_export_limit_mw
-        self.background_load = float(ev_background_load_mw)
+        # A number is MW in every step, a string names a series on the forecasters.
+        self.background_load = (
+            ev_background_load
+            if isinstance(ev_background_load, str)
+            else float(ev_background_load)
+        )
+        if isinstance(self.background_load, str):
+            if not self.background_load:
+                raise ValueError("EV background load column must be named")
+        elif not math.isfinite(self.background_load) or self.background_load < 0:
+            raise ValueError("EV background load must be finite/nonnegative")
         self.peak_price = float(ev_peak_price)
         self.observed_peak = float(ev_observed_peak_mw)
         for value in (
             self.import_limit,
             self.export_limit,
-            self.background_load,
             self.peak_price,
             self.observed_peak,
         ):
@@ -580,6 +595,36 @@ class EVPortfolioStrategy(UnitOperatorStrategy):
             return {t: float(fee[positions[t]]) for t in times}
         return None
 
+    def _background(self, units, times):
+        """Exogenous load behind the connection over *times*, MW per step.
+
+        Positive for consumption.  A numeric ``ev_background_load`` is spread
+        flat over the horizon; a named one is read off *every* vehicle's
+        forecaster and required to agree, since it is a property of the shared
+        connection rather than of a vehicle.
+        """
+        if not isinstance(self.background_load, str):
+            return [self.background_load] * len(times)
+        name = self.background_load
+        profiles = []
+        for unit in units:
+            series = getattr(unit.forecaster, name, None)
+            if series is None:
+                raise ValueError(
+                    f"EV background load profile '{name}' is missing from the "
+                    f"forecast of {unit.id}"
+                )
+            profiles.append([float(series.at[t]) for t in times])
+        if any(other != profiles[0] for other in profiles[1:]):
+            raise ValueError(
+                f"EV background load profile '{name}' differs between vehicles "
+                "behind the same connection"
+            )
+        values = profiles[0] if profiles else [0.0] * len(times)
+        if any(not math.isfinite(v) or v < 0 for v in values):
+            raise ValueError("EV background load must be finite/nonnegative")
+        return values
+
     def _realised_peak(self, units, start):
         """Largest net connection import already delivered, MW.
 
@@ -599,9 +644,13 @@ class EVPortfolioStrategy(UnitOperatorStrategy):
             withdrawal = served if withdrawal is None else withdrawal + served
         if withdrawal is None or not len(withdrawal):
             return 0.0
-        # The charge is billed on the connection, so the floor has to be the
-        # connection's peak, not the fleet's.
-        return float(max(0.0, withdrawal.max() + self.background_load))
+        # The charge is billed on the connection, so fleet and background are
+        # summed per step before the maximum is taken.
+        history = list(index[index[0] : start - index.freq])
+        background = self._background(units, history)
+        if len(background) != len(withdrawal):
+            raise ValueError("EV background load profile does not span the run")
+        return float(max(0.0, max(w + b for w, b in zip(withdrawal, background))))
 
     def calculate_bids(self, units_operator, market_config, product_tuples, **kwargs):
         if not product_tuples or not units_operator.units:
@@ -643,7 +692,7 @@ class EVPortfolioStrategy(UnitOperatorStrategy):
             start,
             end,
             grid_fees=self._connection_fees(units, times),
-            background_load=dict.fromkeys(times, self.background_load),
+            background_load=dict(zip(times, self._background(units, times))),
             observed_peak=max(self.observed_peak, self._realised_peak(units, start)),
         )
         bids = []

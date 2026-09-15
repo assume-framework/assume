@@ -644,6 +644,77 @@ def calculate_naive_renewable_utilisation(
     return renewable_utilisation
 
 
+@lru_cache
+def calculate_naive_transformer_utilisation(
+    index: ForecastIndex,
+    units: list[BaseUnit],
+    market_configs: list[MarketConfig],
+    preprocess_information=None,
+) -> dict[str, ForecastSeries]:
+    """
+    Compute per-node transformer loading as a fraction of the transformer rating.
+
+    Returns a DataFrame with columns ``{node}_transformer_utilisation``, one per node
+    that carries demand, holding ``(demand - generation) / rating``.  A value of 1.0
+    means the forecast load exactly fills the transformer.
+
+    The rating in MW is supplied through *preprocess_information* - see
+    ``transformer_rating_from_unit``. An absent rating yields an empty dict.
+
+    Unlike :func:`calculate_naive_congestion_signal` this needs no grid data, since
+    it is a node-local quantity. Storages and elastic demands are not counted.
+    """
+    if isinstance(index, FastIndex):
+        index = index.as_datetimeindex()
+
+    rating = preprocess_information
+    if rating is None:
+        return {}
+    rating = float(rating)
+    if not np.isfinite(rating) or rating <= 0:
+        raise ValueError("Transformer rating must be finite and positive")
+
+    powerplants_units, demand_units, _, _, _ = sort_units(units)
+
+    # Grid operators are modelled as powerplants but generate nothing, so they must
+    # not offset the load being measured.
+    powerplants_units = [
+        unit for unit in powerplants_units if unit.technology != "grid_operator"
+    ]
+
+    power = None
+    if powerplants_units:
+        power = calculate_max_power(
+            powerplants_units, index=[pp.id for pp in powerplants_units]
+        ).T
+
+    utilisation = pd.DataFrame(index=index)
+
+    for node in {demand.node for demand in demand_units}:
+        node_demand_units = [
+            unit
+            for unit in demand_units
+            if unit.node == node and not is_elastic_demand(unit)
+        ]
+        if not node_demand_units:
+            continue
+        node_demand = calculate_sum_demand(node_demand_units, [])
+
+        node_generation = 0.0
+        if power is not None:
+            node_powerplants = [
+                unit.id for unit in powerplants_units if unit.node == node
+            ]
+            if node_powerplants:
+                node_generation = power[node_powerplants].sum(axis=1).values
+
+        utilisation[f"{node}_transformer_utilisation"] = (
+            node_demand - node_generation
+        ) / rating
+
+    return utilisation
+
+
 forecast_algorithms = {
     "price_naive_forecast": calculate_naive_price,
     "price_default_test": lambda index, *args: {
@@ -663,6 +734,11 @@ forecast_algorithms = {
         index=index, value=0.0
     ),
     "renewable_utilisation_keep_given": None,
+    "transformer_utilisation_naive_forecast": calculate_naive_transformer_utilisation,
+    "transformer_utilisation_default_test": lambda index, *args: FastSeries(
+        index=index, value=0.0
+    ),
+    "transformer_utilisation_keep_given": None,
 }
 
 
@@ -687,12 +763,30 @@ def prepare_unit_specific_residual_load_forecasts(
     return preprocess_information
 
 
+def transformer_rating_from_unit(
+    index: ForecastIndex,
+    units: list[BaseUnit],
+    market_configs: list[MarketConfig],
+    forecast_df: ForecastSeries = None,
+    initializing_unit: BaseUnit = None,
+):
+    """Read the transformer rating in MW off the initializing unit's forecaster.
+
+    Returned as a plain float so it stays hashable for the ``lru_cache``d forecast.
+    """
+    forecaster = getattr(initializing_unit, "forecaster", None)
+    rating = getattr(forecaster, "trafo_rating", None)
+    return None if rating is None else float(rating)
+
+
 forecast_preprocess_algorithms = {
     "price_default": default_preprocess,
     "residual_load_default": default_preprocess,
     "residual_load_prepare_multiple": prepare_unit_specific_residual_load_forecasts,
     "congestion_signal_default": default_preprocess,
     "renewable_utilisation_default": default_preprocess,
+    "transformer_utilisation_default": default_preprocess,
+    "transformer_utilisation_rating": transformer_rating_from_unit,
 }
 
 

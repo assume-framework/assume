@@ -3,13 +3,14 @@
 Scope: `assume/units/electric_vehicle.py`, `assume/strategies/ev_aggregator.py`,
 and the `examples/inputs/example_lv_tariff` scenario.
 
-Full test suite green: **543 passed** (39 of them in `tests/test_ev_aggregator.py`).
+Full test suite green: **568 passed** (48 in `tests/test_ev_aggregator.py`, 16 in
+`tests/test_grid_tariff_dynamic.py`).
 
 ---
 
 ## Where this stands (handoff)
 
-Section 1 is **done**: the scenario now has ten study cases that all run
+Section 1 is **done**: the scenario now has eleven study cases that all run
 end-to-end through `World.run()`, and the offline harness can be run on the same
 footing for comparison.
 
@@ -29,6 +30,7 @@ The ten cases, and what each isolates:
 | `flat_tariff` | a flat volumetric fee |
 | `tou_tariff` | a time-of-use fee, fully announced (**the reference tariff case**) |
 | `capacity_tariff` | a fee priced off announced aggregate withdrawal |
+| `dynamic_tariff` | the same, with headroom set by forecast transformer loading |
 | `tou_tariff_myopic` | ablation: announcement *length* (`count: 1`) |
 | `tou_tariff_daily_announcement` | ablation: announcement *frequency* (`opening_frequency: 24h`) |
 | `constrained` | a hard connection limit |
@@ -37,7 +39,8 @@ The ten cases, and what each isolates:
 
 Invariants worth not breaking, each pinned by a test in
 `tests/test_ev_aggregator.py`: every case shares `&ev_defaults`
-(`ev_look_ahead_horizon: 27h`, `ev_background_load_mw: 0.005`); every tariff case
+(`ev_look_ahead_horizon: 27h`, `ev_background_load: aggregator_load_profile` -
+evening-peaking, 0.005 MW daily mean); every tariff case
 announces `count: 24` except the named myopic one; the announcement reaches the
 end of the planning window; the frequency ablation differs from `tou_tariff` in
 exactly one key.
@@ -402,7 +405,85 @@ Left open deliberately:
       `cost_at_equal_terminal_energy_eur` prices it after the fact; a building
       used for longer than a window wants the term itself.
 
-### 3. Smaller leftovers
+### 3. Load-dependent LV tariff (`dynamic_tariff`) — done
+
+The DSO now prices off its own transformer instead of off a clock. A new
+`DsoForecaster` (`assume/common/forecaster.py`) carries one node-wise metric,
+`transformer_utilisation` — `(demand - generation) / rating` at the DSO's node,
+computed by `calculate_naive_transformer_utilisation` and registered as
+`transformer_utilisation_naive_forecast`. `GridFeeDsoStrategy.headroom_at` reads
+it and offers `rating * (1 - utilisation)` at the base fee, with the existing
+scarcity block above. The rating lives on the forecaster and the strategy reads
+it back from there, so the forecast and the tariff cannot quote two different
+transformers.
+
+**Why not the congestion signal.** `calculate_naive_congestion_signal` sums
+*both* endpoints of every line before dividing by `s_nom`
+(`forecast_algorithms.py:549`), so an `lv_node`-to-slack line hands back national
+residual load over a transformer rating — the same defect as
+`calculate_naive_residual_load`, one function up. Its `net_load_by_node` is keyed
+only by demand nodes, so an endpoint with no `Demand` unit raises `KeyError`. And
+`read_grid` loads `demand_units.csv`/`powerplant_units.csv` from the
+`network_path` folder, which would pull the 1,000,000 MW `demand_EOM` into the
+grid model. The transformer forecast needs no grid data at all: it is node-local,
+so there are no lines to attribute load to.
+
+EVs are deliberately *not* in the metric. It exists to say how much of the
+transformer is spoken for by load that will not respond to a tariff; folding the
+flexible fleet in would subtract it once in the forecast and again when it
+announces. `sort_units` routes `ElectricVehicleUnit(Storage)` to the slot the
+node-wise forecasts already discard, so this falls out rather than being coded.
+
+Three scenario changes this needed:
+
+- **The DSO was on the wrong node.** `powerplant_units.csv` had no `node` column,
+  so it defaulted to `node0` with `demand_EOM` and 108 GW of national plant. It
+  now sits at `lv_node`; the national units are explicitly on `node0`.
+- **`household_lv` is a real `Demand` unit.** The forecast sums `Demand` units at
+  the node, so a background living only inside the aggregator's MILP left the
+  transformer reading empty. Building cases take `demand_units_building.csv`
+  without it, since the building already buys that load itself.
+- **The background is shaped.** `aggregator_load_profile` went from a flat 0.005
+  to an evening-peaking profile with the same 0.005 daily mean, and every case
+  now names it (`ev_background_load: aggregator_load_profile`) instead of quoting
+  a constant. A headroom computed from a constant is a flat fee.
+
+Verified on the 4-day run (1680 DSO bids):
+
+| invariant | result |
+|---|---|
+| base-block volume equals `rating - background` | max error 4.6e-7 MW |
+| scarcity published exactly when the headroom block is exhausted | holds for all 1680 |
+| headroom tracks the household load | 0.0217 MW at 03h, 0.0147 MW at 19h |
+
+**It is not a time-of-use fee**, which is the point: the scarcity block cleared at
+hour 0 on 3 Mar, hour 2 on 2 Mar, hour 7 on 4 Mar and hour 22 on 4 Mar. A fee that
+was a function of the clock would repeat the same hours every day.
+
+| case | grid fee, EUR | cost at equal terminal energy, EUR | connection peak, MW |
+|---|---|---|---|
+| `no_tariff` | — | 3.22 | 0.0523 |
+| `tou_tariff` | 30.08 | 34.86 | 0.0710 |
+| `capacity_tariff` | 22.88 | 27.58 | 0.0710 |
+| `dynamic_tariff` | **20.28** | **25.76** | 0.0710 |
+| `constrained` | — | 3.22 | 0.0267 |
+
+- [ ] **The tariff does not reduce the connection peak, and the plan expected it
+      to.** `dynamic_tariff` lands on the same 0.0710 MW as the other two tariff
+      cases — which is the fleet's full 6 x 0.011 MW plus background, i.e. the
+      physical maximum — and is *worse* than `no_tariff` at 0.0523 MW. Two causes,
+      both structural rather than defects in this mechanism: a volumetric fee
+      prices energy in scarce hours and never prices the peak itself; and the
+      aggregator is a price *taker* on the tariff market, so it optimises against
+      the announced fee without modelling that its own announcement sets it. The
+      headroom block is exhausted in only 178 of 1680 (round, hour) pairs, so for
+      most hours the fee looks flat at 30 EUR/MWh and a flat fee cannot move a
+      fleet whose energy is fixed by its trips. What the mechanism *does* achieve
+      is the cheapest tariff of the three for the same fleet. Worth pairing the
+      headroom with `ev_peak_price`, or letting the aggregator anticipate the
+      block it is about to clear, before quoting this as peak shaving.
+
+### 4. Smaller leftovers
 
 - [ ] Configurable peak billing period. `_realised_peak` treats the whole
       simulation as one billing period, which matches `experiments.yaml`

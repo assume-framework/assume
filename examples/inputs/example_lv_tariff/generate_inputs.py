@@ -37,9 +37,41 @@ DAILY_TRIP_ENERGY = 0.015  # MWh per EV per weekday
 # Its name is the prefix BuildingForecaster expects on every component profile.
 BUILDING_ID = "aggregator"
 # The other load behind the same meter.  The EV cases declare it as
-# `ev_background_load_mw` in config.yaml; the building reads it as its own
-# inflexible demand, so the two paths have to quote the same number.
+# `ev_background_load` in config.yaml; the building reads it as its own
+# inflexible demand; and `household_lv` in demand_units.csv puts it into the
+# market so the DSO can forecast it.  All three have to quote the same series.
+# This is its daily *mean* - the shape comes from `background_profile`.
 BACKGROUND_LOAD_MW = 0.005
+
+# The node the connection sits behind.  The DSO measures its transformer here,
+# so it has to be the same node the EVs and the household load bid at.
+LV_NODE = "lv_node"
+
+# Everything that is not behind the LV transformer: the national merit order and
+# the national demand.  Named explicitly rather than left to BaseUnit's default
+# so the split between "on the feeder" and "not on the feeder" is visible in the
+# CSVs rather than implied by an absent column.
+SYSTEM_NODE = "node0"
+
+
+def background_profile(index):
+    """Household load behind the LV transformer, MW per step.
+
+    An evening-peaking residential shape, scaled so the daily mean is exactly
+    ``BACKGROUND_LOAD_MW``.  The shape is the point: a flat background shifts
+    every hour's effective price by the same amount and very nearly cancels out
+    of the arbitrage, so a tariff derived from it would carry no information the
+    clock does not already have.  A real LV background peaks in the early evening
+    - exactly when vehicles plug in - which is what decides *which* hours the
+    transformer is actually short of headroom.
+    """
+    hour = index.hour.to_numpy()
+    shape = (
+        0.45
+        + 0.95 * np.exp(-(((hour - 19) / 2.6) ** 2))
+        + 0.35 * np.exp(-(((hour - 7.5) / 2.0) ** 2))
+    )
+    return BACKGROUND_LOAD_MW * shape / shape.mean()
 
 
 def generate(output_dir=HERE, n_evs=N_EVS, seed=42):
@@ -74,9 +106,13 @@ def generate(output_dir=HERE, n_evs=N_EVS, seed=42):
         + 0.13 * np.sin((hour - 8) / 24 * 2 * np.pi)
         + 0.09 * np.exp(-(((hour - 19) / 2.5) ** 2))
     )
+    background = background_profile(index)
     write(
         "demand_df.csv",
-        pd.DataFrame({"demand_EOM": 45000 * demand_shape}, index=index),
+        pd.DataFrame(
+            {"demand_EOM": 45000 * demand_shape, "household_lv": background},
+            index=index,
+        ),
     )
 
     fuel = pd.DataFrame(
@@ -162,6 +198,7 @@ def generate(output_dir=HERE, n_evs=N_EVS, seed=42):
     powerplants["min_power"] = 0
     powerplants["bidding_EOM"] = "powerplant_energy_heuristic_flexable"
     powerplants["bidding_GridTariff"] = ""
+    powerplants["node"] = SYSTEM_NODE
 
     # The DSO: an ordinary powerplant that only ever bids on the grid-fee market.
     # It carries no meaningful physics - the tariff lives entirely in its strategy.
@@ -177,25 +214,48 @@ def generate(output_dir=HERE, n_evs=N_EVS, seed=42):
         "min_power": 0,
         "bidding_EOM": "",
         "bidding_GridTariff": "powerplant_grid_fee_dso",
+        # The DSO has to sit on the feeder it meters.  Left on the default node
+        # it would forecast the transformer loading of the national system.
+        "node": LV_NODE,
     }
     powerplants = pd.concat([powerplants, pd.DataFrame([dso])], ignore_index=True)
     write("powerplant_units.csv", powerplants.set_index("name"))
 
+    national_demand = {
+        "name": "demand_EOM",
+        "technology": "inflex_demand",
+        "bidding_EOM": "demand_energy_naive",
+        "bidding_GridTariff": "",
+        "max_power": 1000000.0,
+        "min_power": 0.0,
+        "unit_operator": "eom_operator",
+        "node": SYSTEM_NODE,
+    }
+    # The household load behind the LV transformer, as a unit rather than only as
+    # a number on the aggregator's strategy.  The DSO's transformer_utilisation
+    # forecast sums the Demand units at its node, so a background that exists only
+    # inside the EV portfolio's MILP would be invisible to it and the forecast
+    # would read a transformer carrying nothing at all.
+    household = {
+        "name": "household_lv",
+        "technology": "inflex_demand",
+        "bidding_EOM": "demand_energy_naive",
+        "bidding_GridTariff": "",
+        "max_power": 0.05,
+        "min_power": 0.0,
+        "unit_operator": "eom_operator",
+        "node": LV_NODE,
+    }
     write(
         "demand_units.csv",
-        pd.DataFrame(
-            [
-                {
-                    "name": "demand_EOM",
-                    "technology": "inflex_demand",
-                    "bidding_EOM": "demand_energy_naive",
-                    "bidding_GridTariff": "",
-                    "max_power": 1000000.0,
-                    "min_power": 0.0,
-                    "unit_operator": "eom_operator",
-                }
-            ]
-        ).set_index("name"),
+        pd.DataFrame([national_demand, household]).set_index("name"),
+    )
+    # The Building path already carries this load internally as its own
+    # `inflex_demand`, so the building study cases take a demand file without the
+    # household unit; otherwise the same physical load would be bought twice.
+    write(
+        "demand_units_building.csv",
+        pd.DataFrame([national_demand]).set_index("name"),
     )
 
     # --------------------------------------------------------------------------
@@ -298,11 +358,11 @@ def generate(output_dir=HERE, n_evs=N_EVS, seed=42):
         forecasts[f"{component}_trip_energy_consumption"] = trip
 
     # Building.inflex_demand. The EV portfolio never bids this load - it only
-    # models it, through `ev_background_load_mw` - whereas the building buys it
+    # models it, through `ev_background_load` - whereas the building buys it
     # on the EOM as part of `total_power_input`. Same physical load either way;
     # compare_study_cases.py settles both on the connection so the difference in
     # who buys it does not land in the comparison.
-    forecasts[f"{BUILDING_ID}_load_profile"] = np.full(len(index), BACKGROUND_LOAD_MW)
+    forecasts[f"{BUILDING_ID}_load_profile"] = background
 
     write("forecasts_df.csv", pd.DataFrame(forecasts, index=index))
 

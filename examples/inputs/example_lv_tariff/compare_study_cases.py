@@ -122,7 +122,7 @@ def settlement(case, path=HERE / "config.yaml"):
             ),
         }
     return {
-        "background_load_mw": float(params.get("ev_background_load_mw", 0.0) or 0.0),
+        "background_load_mw": _declared_background(params.get("ev_background_load")),
         "peak_price_eur_per_mw": float(params.get("ev_peak_price", 0.0) or 0.0),
         "contracted_capacity_mw": float(params.get("ev_observed_peak_mw", 0.0) or 0.0),
         "import_limit_mw": params.get("ev_import_limit_mw"),
@@ -156,6 +156,19 @@ def is_prosumer(path=None):
     """Whether the building may export. ``No`` means total_power_input >= 0."""
     value = pd.read_csv(path or building_units_file()).is_prosumer.dropna().iloc[0]
     return str(value).strip().lower() in ("yes", "true", "1")
+
+
+def _declared_background(declared, path=HERE / "forecasts_df.csv"):
+    """Mean background load an EV case declares, in MW.
+
+    ``ev_background_load`` is either a number of MW or the name of a forecast
+    column.  The comparison is settled on a scalar throughout - the building
+    branch already means its own profile - so a named column is averaged the
+    same way rather than given a second, richer code path here.
+    """
+    if isinstance(declared, str):
+        return float(pd.read_csv(path, index_col=0)[declared].mean())
+    return float(declared or 0.0)
 
 
 def building_load_profile(path=HERE / "forecasts_df.csv"):

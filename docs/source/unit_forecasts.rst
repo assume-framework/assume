@@ -195,6 +195,25 @@ Congestion signal forecast algorithms (DSM units only):
      - ``congestion_signal_default_test``
      - Returns a constant zero signal (for testing only).
 
+Transformer utilisation forecast algorithms (DSO units only):
+
+.. list-table::
+   :widths: 20 30 50
+   :header-rows: 1
+
+   * - Type
+     - algorithm_id
+     - Description
+   * - Naive (default)
+     - ``transformer_utilisation_naive_forecast``
+     - Per-node loading as a fraction of the transformer rating: ``(demand - generation) / rating`` for each node carrying demand. Needs no grid data, since it is node-local. Storages and elastic demands are not counted. The rating in MW comes from the preprocess step; an absent rating returns an empty dict.
+   * - Keep
+     - ``transformer_utilisation_keep_given``
+     - Keeps the forecast series provided at instantiation unchanged.
+   * - Test
+     - ``transformer_utilisation_default_test``
+     - Returns a constant zero signal (for testing only).
+
 Renewable utilisation forecast algorithms (DSM units only):
 
 .. list-table::

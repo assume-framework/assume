@@ -129,6 +129,12 @@ available_examples = {
         "scenario": "example_lv_tariff",
         "study_case": "capacity_tariff",
     },
+    # the same two-block curve as lv_tariff_capacity, but the headroom is what
+    # the transformer has left after the household load rather than a constant
+    "lv_tariff_dynamic": {
+        "scenario": "example_lv_tariff",
+        "study_case": "dynamic_tariff",
+    },
     # the same fleet against a physical connection limit and two capacity
     # charges, plus the un-aggregated reference
     "lv_tariff_constrained": {
