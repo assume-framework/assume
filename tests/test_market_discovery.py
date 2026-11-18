@@ -10,6 +10,7 @@ from dateutil import rrule as rr
 
 from assume.common.forecaster import UnitForecaster
 from assume.common.market_objects import MarketConfig, MarketProduct
+from assume.common.market_timing import MarketOpening
 from assume.strategies.market_discovery import (
     MarketInfo,
     discover_markets,
@@ -17,6 +18,19 @@ from assume.strategies.market_discovery import (
     get_products_at_time,
 )
 from assume.units import Storage
+
+
+def make_opening(
+    market_id: str, opening: datetime, closing: datetime
+) -> MarketOpening:
+    return MarketOpening(
+        market_id=market_id,
+        opening=opening,
+        closing=closing,
+        delivery_start=opening,
+        delivery_end=closing,
+        product_count=1,
+    )
 
 
 @pytest.fixture
@@ -140,8 +154,11 @@ def test_market_info_openings_and_deliveries(storage_unit):
     info = infos["EOM"]
 
     # hourly openings from 2022-01-01 00:00 until 2022-01-03 00:00
-    assert len(info.openings) == 49
-    assert info.openings[0] == datetime(2022, 1, 1)
+    # (the end of the interval is exclusive, so the opening at the end
+    # itself is not included)
+    assert len(info.openings) == 48
+    assert info.openings[0].opening == datetime(2022, 1, 1)
+    assert info.openings[0].closing == datetime(2022, 1, 1, 1)
     # first delivery is one hour after the first opening
     assert info.deliveries[0] == (datetime(2022, 1, 1, 1), datetime(2022, 1, 1, 2))
 
@@ -251,6 +268,6 @@ def test_market_info_next_opening_none(storage_unit):
     info = MarketInfo(
         market_config=eom,
         product_type="energy",
-        openings=[datetime(2022, 1, 1)],
+        openings=[make_opening("EOM", datetime(2022, 1, 1), datetime(2022, 1, 1, 1))],
     )
     assert info.next_opening(datetime(2022, 1, 1, 12)) is None
