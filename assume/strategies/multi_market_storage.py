@@ -288,7 +288,7 @@ class MultiMarketStorageStrategy(MinMaxChargeStrategy):
         planned_soc = self._plan_soc.get(decision_time)
         if planned_soc is None:
             return True
-        actual_soc = unit.outputs["soc"].at[decision_time] * unit.capacity
+        actual_soc = unit.get_soc(decision_time) * unit.capacity
         return not np.isclose(actual_soc, planned_soc, atol=1e-6)
 
     def _optimize(
@@ -451,7 +451,7 @@ class MultiMarketStorageStrategy(MinMaxChargeStrategy):
         # value (the duals of the SoC balance constraints) to derive the bid
         # prices; both detect deviations of the actual SoC from the plan
         # (e.g. after rejected or clamped bids)
-        planned_soc = unit.outputs["soc"].at[decision_time] * unit.capacity
+        planned_soc = unit.get_soc(decision_time) * unit.capacity
         self._plan_soc = {}
         self._marginal_value = {}
         for i in range(n):
@@ -522,7 +522,7 @@ class MultiMarketStorageStrategy(MinMaxChargeStrategy):
         # The constraints are collected to extract their duals (the marginal
         # storage value) from the solved optimization.
         model.soc_constraints = []
-        soc_prev = unit.outputs["soc"].at[decision_time] * unit.capacity
+        soc_prev = unit.get_soc(decision_time) * unit.capacity
         for t in range(n):
             charge_flow = 0.0
             discharge_flow = 0.0
@@ -597,8 +597,7 @@ class MultiMarketStorageStrategy(MinMaxChargeStrategy):
         # energy than now (prevents myopic dumping of the stored energy)
         if with_terminal and n > 0:
             constraints.add(
-                model.soc[n - 1]
-                >= unit.outputs["soc"].at[decision_time] * unit.capacity
+                model.soc[n - 1] >= unit.get_soc(decision_time) * unit.capacity
             )
 
         model.soc_constraints = soc_constraints
