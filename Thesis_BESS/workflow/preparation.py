@@ -21,6 +21,7 @@ from math import isfinite
 from pathlib import Path
 from urllib.parse import quote
 
+import numpy as np
 import pandas as pd
 import pypsa
 
@@ -807,6 +808,137 @@ def validate_simulator_inputs_available(case: cfg.Case) -> None:
         raise FileNotFoundError(f"[{case.name}] missing files: {missing}")
 
 
+# =============================================================================
+# Simulator input: step curves in the simulator's interpolation format
+# =============================================================================
+_CURVE_REQUIRED = {"Hour", "Quarter hour", "Price", "Volume", "Sale/Purchase"}
+
+
+def _curve_steps(prices, volumes, is_supply: bool, tol: float = 1e-9) -> list[tuple[float, float]]:
+    """
+    Step orders (price, volume jump) of one exported curve.
+
+    Same price           -> vertical step at that price.
+    Price and volume both change (one point per step in the export)
+                         -> step at the upper price (supply) or lower price (demand).
+    Same volume          -> flat segment, no step.
+    """
+    merged: dict[float, float] = {}
+    for p0, p1, v0, v1 in zip(prices[:-1], prices[1:], volumes[:-1], volumes[1:]):
+        dv = v1 - v0
+        if abs(dv) <= tol:
+            continue
+        if abs(p1 - p0) <= tol:
+            price = p1
+        else:
+            price = p1 if is_supply else p0
+        price = round(float(price), 6)
+        merged[price] = merged.get(price, 0.0) + dv
+    return sorted(merged.items())
+
+
+def _rebuild_step_curve(prices, volumes, is_supply: bool, width: float):
+    """
+    Step-equivalent curve with one-tick ramps (the format of the published curves).
+
+    The simulator evaluates E(p) = S(p) - D(p) only at the union of the curve prices,
+    so a step needs a point just before (supply) or after (demand) its price.
+    """
+    p_last = float(prices[-1])
+    steps = _curve_steps(prices, volumes, is_supply)
+    expected = 1.0 if is_supply else -1.0
+
+    out_p = [float(prices[0])]
+    out_v = [float(volumes[0])]
+    volume = float(volumes[0])
+    skipped = 0
+
+    for i, (price, dv) in enumerate(steps):
+        if dv * expected < 0.0:            # non-monotone step: ignore
+            skipped += 1
+            continue
+        price = max(price, out_p[-1])
+
+        if is_supply:
+            pre = round(max(price - width, out_p[-1]), 6)
+            if pre > out_p[-1]:
+                out_p.append(pre)
+                out_v.append(volume)
+            volume += dv
+            out_p.append(price)
+            out_v.append(volume)
+        else:
+            if price > out_p[-1]:
+                out_p.append(price)
+                out_v.append(volume)
+            following = steps[i + 1][0] if i + 1 < len(steps) else p_last
+            end = round(min(price + width, max(following, price), p_last), 6)
+            volume += dv
+            out_p.append(end)
+            out_v.append(volume)
+
+    if p_last > out_p[-1]:
+        out_p.append(p_last)
+        out_v.append(volume)
+
+    # Drop exact duplicate points.
+    keep = [0] + [k for k in range(1, len(out_p))
+                  if not (out_p[k] == out_p[k - 1] and out_v[k] == out_v[k - 1])]
+    return np.array(out_p)[keep], np.array(out_v)[keep], skipped
+
+
+def convert_curve_to_simulator_format(src: Path, dst: Path, width: float) -> dict:
+    """Rewrite an exported aggregated-curve file with step-equivalent one-tick ramps."""
+    src, dst = Path(src), Path(dst)
+
+    comments = []
+    with src.open(encoding="utf-8-sig") as file:
+        for line in file:
+            if not line.startswith("#"):
+                break
+            comments.append(line.rstrip("\r\n"))
+
+    frame = pd.read_csv(src, comment="#", encoding="utf-8-sig")
+    frame.columns = [str(c).strip() for c in frame.columns]
+    missing = _CURVE_REQUIRED.difference(frame.columns)
+    if missing:
+        raise ValueError(f"{src} misses curve columns: {sorted(missing)}")
+
+    group_cols = [c for c in frame.columns if c not in ("Price", "Volume")]
+    parts, skipped = [], 0
+
+    for _, group in frame.groupby(group_cols, sort=False):
+        group = group.sort_values("Price", kind="stable")
+        side = str(group["Sale/Purchase"].iloc[0]).strip()
+        if side not in (cfg.SIM_CURVE_SUPPLY_LABEL, cfg.SIM_CURVE_DEMAND_LABEL):
+            raise ValueError(f"Unknown curve side '{side}' in {src}.")
+
+        prices, volumes, n_skipped = _rebuild_step_curve(
+            group["Price"].to_numpy(float), group["Volume"].to_numpy(float),
+            is_supply=(side == cfg.SIM_CURVE_SUPPLY_LABEL), width=width,
+        )
+        skipped += n_skipped
+
+        new = pd.DataFrame({"Price": prices, "Volume": volumes})
+        for column in group_cols:
+            new[column] = group[column].iloc[0]
+        parts.append(new[frame.columns])
+
+    result = pd.concat(parts, ignore_index=True)
+
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with dst.open("w", encoding="utf-8", newline="") as file:
+        for line in comments:
+            file.write(line + "\n")
+        result.to_csv(file, index=False, lineterminator="\n")
+
+    stats = {"points_in": len(frame), "points_out": len(result), "non_monotone_steps_skipped": skipped}
+    logger.info("Curve %s -> %s: %s", src.name, dst.name, stats)
+    if skipped:
+        logger.warning("%s non-monotone curve steps were ignored in %s.", skipped, src.name)
+    return stats
+
+
 def stage_simulator_inputs(case: cfg.Case) -> Path:
     """
     Write the simulator input of one case below SIMULATOR_INPUT_ROOT/<case>:
@@ -830,9 +962,20 @@ def stage_simulator_inputs(case: cfg.Case) -> Path:
     files: dict[str, str] = {}
 
     # 1. Curve of the simulated zone, named as the simulator expects.
+    #    The raw benchmark export is kept for audit (outside the simulator's glob).
     curves_dir = _empty_dir(input_dir / "curves")
     curve_target = curves_dir / cfg.SIM_CURVE_FILE_TEMPLATE.format(date=date)
-    shutil.copy2(run_dir / curve_filename(case.curve_zone), curve_target)
+    raw_curve = run_dir / curve_filename(case.curve_zone)
+
+    raw_dir = _empty_dir(input_dir / "curves_raw")
+    shutil.copy2(raw_curve, raw_dir / raw_curve.name)
+
+    if cfg.SIM_CURVE_CONVERT:
+        curve_stats = convert_curve_to_simulator_format(
+            raw_curve, curve_target, cfg.SIM_CURVE_RAMP_WIDTH)
+    else:
+        shutil.copy2(raw_curve, curve_target)
+        curve_stats = {}
     files["curves"] = str(curves_dir)
 
     # 2. Block orders with benchmark AAR, only for the simulated zone.
@@ -898,6 +1041,11 @@ def stage_simulator_inputs(case: cfg.Case) -> Path:
         "benchmark_results_dir": str(case.results_dir),
         "output_root": str(cfg.SIMULATOR_OUTPUT_ROOT),
         "files": files,
+        "curve_conversion": {
+            "enabled": cfg.SIM_CURVE_CONVERT,
+            "ramp_width_eur_mwh": cfg.SIM_CURVE_RAMP_WIDTH,
+            **curve_stats,
+        },
     }
     (input_dir / "simulator_case.json").write_text(json.dumps(spec, indent=2), encoding="utf-8")
     return input_dir

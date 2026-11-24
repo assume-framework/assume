@@ -100,6 +100,17 @@ EXPECTED_MTUS = 96
 FLOW_TOL_MW = 1e-3
 BLOCK_ACCEPTANCE_TOL = 1e-6
 
+
+# =============================================================================
+# DATA PREPARATION SETTINGS
+# =============================================================================
+# Conversion of the benchmark step curves for the simulator (see preparation.py).
+SIM_CURVE_CONVERT = True          # False: copy the benchmark curve unchanged
+SIM_CURVE_RAMP_WIDTH = 0.01       # EUR/MWh; SDAC price tick, as in the published curves
+SIM_CURVE_SUPPLY_LABEL = "Sell"
+SIM_CURVE_DEMAND_LABEL = "Purchase"
+
+
 # =============================================================================
 # EXPERIMENT SETTINGS
 # =============================================================================
@@ -141,7 +152,7 @@ ANALYSIS_DISPATCH_TOL_FRACTION = 0.10  # dispatch "matched" within 10 % of insta
 ANALYSIS_ACTION_TOL_MW = 1e-3          # |net dispatch| above this = storage active
 ANALYSIS_GATE_MAE_LIMIT = 1.0          # EUR/MWh, p0 reproduction gate
 
-SPIKE_N_STD = 2.0                      # theta = mean + SPIKE_N_STD * std of the no-storage price
+SPIKE_N_STD = 1                      # theta = mean + SPIKE_N_STD * std of the no-storage price TODO decide on one value
 SPIKE_STD_DDOF = 0                     # 0 = population std
 
 # Drop metric blocks or whole tables without touching the code.
