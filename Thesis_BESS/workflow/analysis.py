@@ -487,6 +487,130 @@ def _rq1_accuracy(ctx: Context) -> pd.DataFrame:
     return with_case_info(out, ctx)
 
 
+@table("dispatch_effect")
+def _dispatch_effect(ctx: Context) -> pd.DataFrame:
+    """Own vs fixed dispatch accuracy; a diagnostic, not additive causality."""
+    acc = ctx.tables.get("rq1_accuracy")
+    need = ["case", "method", "mode", "scenario", "mae_dp"]
+    if not _need(acc, need, "dispatch_effect"):
+        return pd.DataFrame()
+
+    keys = ["case", "method", "scenario"]
+    ref_keys = ["case", "mode", "scenario"]
+    ref = acc.loc[
+        acc["method"] == SHIFT, ref_keys + ["mae_dp"]
+    ].rename(columns={"mae_dp": "mae_dp_shift"})
+
+    values = acc[need].merge(
+        ref, on=ref_keys, how="left", validate="many_to_one"
+    )
+    values["skill_vs_shift"] = (
+        1.0
+        - values["mae_dp"]
+        / values["mae_dp_shift"].where(values["mae_dp_shift"] > 0.0)
+    )
+
+    own = values.loc[
+        values["mode"] == "own_dispatch",
+        keys + ["mae_dp", "skill_vs_shift"],
+    ].rename(columns={
+        "mae_dp": "mae_dp_own",
+        "skill_vs_shift": "skill_vs_shift_own",
+    })
+    fixed = values.loc[
+        values["mode"] == "fixed_dispatch",
+        keys + ["mae_dp", "skill_vs_shift"],
+    ].rename(columns={
+        "mae_dp": "mae_dp_fixed",
+        "skill_vs_shift": "skill_vs_shift_fixed",
+    })
+
+    out = own.merge(
+        fixed, on=keys, how="inner", validate="one_to_one"
+    )
+    out["dispatch_share"] = (
+        (out["mae_dp_own"] - out["mae_dp_fixed"])
+        / out["mae_dp_own"].where(out["mae_dp_own"] > 0.0)
+    )
+    return with_case_info(out, ctx)
+
+
+@table("fixed_dispatch_sanity")
+def _fixed_dispatch_sanity(ctx: Context) -> pd.DataFrame:
+    """Net-dispatch agreement and ACTUAL gross discharge-energy agreement."""
+    acc = ctx.tables.get("rq1_accuracy")
+    need = [
+        "case", "method", "mode", "scenario", "n_mtus", "net_mw_mae"
+    ]
+    if not _need(acc, need, "fixed_dispatch_sanity"):
+        return pd.DataFrame()
+
+    out = acc.loc[
+        acc["mode"] == "fixed_dispatch", need
+    ].copy()
+    if out.empty:
+        return pd.DataFrame()
+
+    bench = ctx.results["storage_dispatch"]
+    sim = ctx.results["sim_dispatch"]
+    if bench.empty or sim.empty:
+        logger.warning(
+            "Table 'fixed_dispatch_sanity' skipped: dispatch data missing."
+        )
+        return pd.DataFrame()
+
+    # Sum separate discharge arrays, not clipped net power: different
+    # benchmark orders may charge and discharge in the same MTU.
+    b = (
+        bench.groupby(["case", "scenario"], sort=False)
+        .agg(
+            discharged_mwh_bench=("discharge_mwh", "sum"),
+            n_bench_dispatch_mtus=("time", "nunique"),
+        )
+        .reset_index()
+    )
+    s = (
+        sim[sim["mode"] == "fixed_dispatch"]
+        .groupby(["case", "method", "mode", "scenario"], sort=False)
+        .agg(
+            discharged_mwh_sim=("discharge_mwh", "sum"),
+            n_sim_dispatch_mtus=("time", "nunique"),
+        )
+        .reset_index()
+    )
+
+    out = (
+        out.merge(
+            b, on=["case", "scenario"],
+            how="left", validate="many_to_one",
+        )
+        .merge(
+            s, on=["case", "method", "mode", "scenario"],
+            how="left", validate="one_to_one",
+        )
+    )
+    out["discharged_diff_mwh"] = (
+        out["discharged_mwh_sim"] - out["discharged_mwh_bench"]
+    )
+    out["sanity_ok"] = (
+        (out["n_mtus"] == cfg.EXPECTED_MTUS)
+        & (out["n_sim_dispatch_mtus"] == cfg.EXPECTED_MTUS)
+        & out["net_mw_mae"].notna()
+        & out["discharged_diff_mwh"].notna()
+        & (out["net_mw_mae"] < 1e-6)
+        & (out["discharged_diff_mwh"].abs() < 1e-6)
+    )
+
+    bad = out[~out["sanity_ok"]]
+    if not bad.empty:
+        logger.warning(
+            "%s fixed-dispatch groups fail the dispatch sanity check.",
+            len(bad),
+        )
+
+    return with_case_info(out, ctx)
+
+
 @table("rq1_by_congestion")
 def _rq1_by_congestion(ctx: Context) -> pd.DataFrame:
     """Core accuracy metrics split by the no-storage congestion state of the MTU."""

@@ -86,17 +86,39 @@ class ReportContext:
         b = self.bench[(self.bench["case"] == case.case) & (self.bench["scenario"] == scenario)]
         return b.sort_values("time")
 
-    def simulator(self, case, scenario: str) -> tuple[str | None, pd.DataFrame]:
-        """Simulator series of the preferred available method, or (None, empty)."""
+    def simulator(
+            self,
+            case,
+            scenario: str,
+            mode: str | None = None,
+            method: str | None = None,
+            ) -> tuple[str | None, pd.DataFrame]:
+        """Preferred simulator series, optionally constrained to one method."""
         if self.sim.empty:
             return None, pd.DataFrame()
-        s = self.sim[(self.sim["case"] == case.case)
-                     & (self.sim["scenario"] == scenario)
-                     & (self.sim["mode"] == cfg.REPORT_SIM_MODE)]
+
+        selected_mode = cfg.REPORT_SIM_MODE if mode is None else mode
+        s = self.sim[
+            (self.sim["case"] == case.case)
+            & (self.sim["scenario"] == scenario)
+            & (self.sim["mode"] == selected_mode)
+        ]
+
+        if method is not None:
+            part = s[s["method"] == method]
+            return (
+                (method, part.sort_values("time"))
+                if not part.empty
+                else (None, pd.DataFrame())
+            )
+
         available = set(s["method"])
-        for method in cfg.REPORT_SIM_METHOD_PREFERENCE:
-            if method in available:
-                return method, s[s["method"] == method].sort_values("time")
+        for preferred in cfg.REPORT_SIM_METHOD_PREFERENCE:
+            if preferred in available:
+                return (
+                    preferred,
+                    s[s["method"] == preferred].sort_values("time"),
+                )
         return None, pd.DataFrame()
 
     # ---- output ------------------------------------------------------------
@@ -187,6 +209,22 @@ def plot_mcp_prices(ctx: ReportContext) -> None:
         else:
             _note(axis, "Simulator result unavailable")
 
+        if cfg.REPORT_SHOW_FIXED_DISPATCH:
+            fixed_method, fixed = ctx.simulator(
+                case, scenario,
+                mode="fixed_dispatch",
+                method=method,
+            )
+            if not fixed.empty:
+                axis.step(
+                    *_step_xy(fixed, "price"),
+                    where="post",
+                    color="tab:orange",
+                    linestyle=":",
+                    linewidth=1.5,
+                    label="Simulator (fixed dispatch)",
+                )
+                
         axis.set_title(f"MCP in {case.curve_zone}: {case.case}, {scenario}")
         axis.set_xlabel("Time of day")
         axis.set_ylabel("Price [EUR/MWh]")

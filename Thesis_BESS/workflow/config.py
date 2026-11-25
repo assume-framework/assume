@@ -174,6 +174,7 @@ REPORT_DPI = 200
 REPORT_SIM_MODE = "own_dispatch"
 REPORT_SIM_METHOD_PREFERENCE = ("blocks_coupling", "blocks", "coupling", "shift")
 REPORT_REQUIRE_SIMULATOR = False       # True: skip scenarios without simulator results
+REPORT_SHOW_FIXED_DISPATCH = True
 
 # Drop plots or tables without touching the code.
 REPORT_DISABLED_PLOTS: set[str] = set()     # e.g. {"bess_dispatch"}
@@ -267,6 +268,7 @@ class Case:
     maxbex_csv: Path | None = None        # NTC source and simulator coupling input
     sim_methods: tuple[str, ...] = SIM_ALL_METHODS
     sim_storage_counts: tuple[int, ...] = (1,)
+    sim_dispatch_modes: tuple[str, ...] = ("own_dispatch",)
 
     @property
     def day_config(self) -> DayConfig:
@@ -300,6 +302,7 @@ def _build_cases() -> list[Case]:
         day="baseline", results_dir=baseline_day.results_dir,
         storage_counts=BASELINE_STORAGE_COUNTS, maxbex_csv=baseline_maxbex,
         sim_storage_counts=(1, 2, 3, 4),
+        sim_dispatch_modes=("own_dispatch", "fixed_dispatch"),
     ))
 
     # Coupling regimes (NTC derived from the baseline MaxBEX)
@@ -315,6 +318,7 @@ def _build_cases() -> list[Case]:
             maxbex_csv=baseline_maxbex if regime == "ntc" else None,
             sim_methods=(SIM_ALL_METHODS if regime == "ntc"
                          else SIM_NO_COUPLING_METHODS),
+            sim_dispatch_modes=("own_dispatch", "fixed_dispatch"),
         ))
 
     # Line scaling (FBMC)
@@ -327,6 +331,7 @@ def _build_cases() -> list[Case]:
             storage_counts=LINE_SCALING_STORAGE_COUNTS, line_factor=factor,
             fbmc_kwargs=LINE_SCALING_FBMC_KWARGS,
             maxbex_csv=run_dir / NO_STORAGE / "maxbex.csv",
+            sim_dispatch_modes=("own_dispatch", "fixed_dispatch"),
         ))
 
     # Dunkelflaute day: baseline-type run on a different delivery day
@@ -337,6 +342,7 @@ def _build_cases() -> list[Case]:
         storage_counts=BASELINE_STORAGE_COUNTS,
         maxbex_csv=dunkel.results_dir / NO_STORAGE / "maxbex.csv",
         sim_storage_counts=(1, 2, 3, 4),
+        sim_dispatch_modes=("own_dispatch", "fixed_dispatch"),
     ))
 
     names = [c.name for c in cases]

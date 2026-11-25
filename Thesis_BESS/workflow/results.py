@@ -135,6 +135,7 @@ def case_table(cases: list[cfg.Case]) -> pd.DataFrame:
         "sim_storage_counts": ",".join(map(str, c.sim_storage_counts)),
         "sim_methods": ",".join(c.sim_methods),
         "results_dir": str(c.results_dir),
+        "sim_dispatch_modes": ",".join(c.sim_dispatch_modes),
     } for c in cases])
 
 
@@ -570,26 +571,79 @@ def validate_results(results: dict[str, pd.DataFrame], cases: list[cfg.Case]) ->
         elif case.market in ("fbmc", "ntc"):
             add("warning", case.name, "", "constraints_missing", "no constraint data")
 
-    # Simulator coverage
+    # Simulator coverage: each method/mode must independently cover the case.
     sim_prices = results.get("sim_prices", pd.DataFrame())
     if not sim_prices.empty:
         known = {c.name: c for c in cases}
         for regime in sorted(set(sim_prices["regime"]) - set(known)):
-            add("warning", regime, "", "sim_regime_unknown",
-                "simulator regime without a configured case")
+            add(
+                "warning", regime, "", "sim_regime_unknown",
+                "simulator regime without a configured case",
+            )
+
         for case in cases:
-            s = sim_prices[sim_prices["regime"] == case.name]
-            if s.empty:
+            if not case.sim_methods:
                 continue
+
+            s = sim_prices[sim_prices["regime"] == case.name]
             expected_scenarios = {cfg.NO_STORAGE} | {
                 cfg.scenario_label(n) for n in case.sim_storage_counts
             }
-            for method_key in case.sim_methods:
-                label = cfg.SIMULATOR_METHODS[method_key]["label"]
-                have = set(s.loc[s["method"] == label, "scenario"])
+            expected_methods = {
+                cfg.SIMULATOR_METHODS[key]["label"]
+                for key in case.sim_methods
+            }
+            expected_combinations = {
+                (method, mode)
+                for method in expected_methods
+                for mode in case.sim_dispatch_modes
+            }
+            have_combinations = (
+                set(zip(s["method"], s["mode"]))
+                if not s.empty else set()
+            )
+
+            for method, mode in sorted(
+                have_combinations - expected_combinations
+            ):
+                add(
+                    "warning", case.name, "", "sim_method_mode_unexpected",
+                    f"method '{method}', mode '{mode}' is not enabled",
+                )
+
+            for method, mode in sorted(expected_combinations):
+                part = s[
+                    (s["method"] == method)
+                    & (s["mode"] == mode)
+                    & (s["zone"] == case.report_zone)
+                ]
+                have = set(part["scenario"])
+
                 for scenario in sorted(expected_scenarios - have):
-                    add("warning", case.name, scenario, "sim_scenario_missing",
-                        f"method '{label}'")
+                    add(
+                        "warning", case.name, scenario,
+                        "sim_scenario_missing",
+                        f"method '{method}', mode '{mode}'",
+                    )
+
+                for scenario, group in part.groupby("scenario"):
+                    if scenario not in expected_scenarios:
+                        add(
+                            "warning", case.name, scenario,
+                            "sim_scenario_unexpected",
+                            f"method '{method}', mode '{mode}'",
+                        )
+                    if group["time"].nunique() != cfg.EXPECTED_MTUS:
+                        add(
+                            "warning", case.name, scenario, "sim_mtu_count",
+                            f"method '{method}', mode '{mode}': "
+                            f"{group['time'].nunique()} != {cfg.EXPECTED_MTUS}",
+                        )
+                    if group["price"].isna().any():
+                        add(
+                            "error", case.name, scenario, "sim_nan_prices",
+                            f"method '{method}', mode '{mode}'",
+                        )
 
     return pd.DataFrame(issues, columns=["level", "case", "scenario", "check", "detail"])
 

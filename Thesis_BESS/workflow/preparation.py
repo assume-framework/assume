@@ -789,6 +789,18 @@ def _empty_dir(path: Path) -> Path:
 
 def validate_simulator_inputs_available(case: cfg.Case) -> None:
     """Fail early if the benchmark files needed for staging are missing."""
+
+    allowed_modes = {"own_dispatch", "fixed_dispatch"}
+    if (
+        not case.sim_dispatch_modes
+        or len(set(case.sim_dispatch_modes)) != len(case.sim_dispatch_modes)
+        or set(case.sim_dispatch_modes) - allowed_modes
+    ):
+        raise ValueError(
+            f"[{case.name}] invalid sim_dispatch_modes: "
+            f"{case.sim_dispatch_modes}."
+        )
+    
     run_dir = case.no_storage_dir
     required = [run_dir / curve_filename(case.curve_zone)]
 
@@ -802,6 +814,16 @@ def validate_simulator_inputs_available(case: cfg.Case) -> None:
         if case.maxbex_csv is None:
             raise ValueError(f"[{case.name}] coupling methods need maxbex_csv.")
         required += [run_dir / "market_meta.csv", case.maxbex_csv]
+
+    if "fixed_dispatch" in case.sim_dispatch_modes:
+        if any(n <= 0 for n in case.sim_storage_counts):
+            raise ValueError(
+                f"[{case.name}] fixed dispatch storage counts must be positive."
+            )
+        required += [
+            case.results_dir / cfg.scenario_label(n) / "accepted_orders.csv"
+            for n in case.sim_storage_counts
+        ]
 
     missing = [str(p) for p in required if not Path(p).exists()]
     if missing:
@@ -939,6 +961,167 @@ def convert_curve_to_simulator_format(src: Path, dst: Path, width: float) -> dic
     return stats
 
 
+def write_benchmark_dispatch(
+        case: cfg.Case, date: str, output_csv: Path,
+        ) -> Path:
+    """Sum accepted SO profiles without changing their grid-side convention."""
+    # results.py has no top-level preparation import. Its NTC preparation
+    # import is lazy, so this does not create an import cycle.
+    from .results import parse_mapping, require_columns, sum_mappings
+
+    grid = pd.date_range(
+        pd.Timestamp(datetime.strptime(date, "%Y%m%d")),
+        periods=cfg.EXPECTED_MTUS,
+        freq=pd.Timedelta(hours=cfg.MTU_HOURS),
+    )
+    if len(grid) != 96 or cfg.MTU_HOURS != 0.25:
+        raise ValueError(
+            "Fixed dispatch staging currently requires 96 quarter-hour MTUs."
+        )
+
+    def profile(value, field: str, bid_id: str) -> pd.Series:
+        try:
+            mapping = json.loads(value) if isinstance(value, str) else None
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise ValueError(
+                f"Storage order {bid_id!r}: invalid JSON in {field!r}."
+            ) from exc
+
+        if not isinstance(mapping, dict):
+            raise ValueError(
+                f"Storage order {bid_id!r}: {field!r} must be a JSON mapping."
+            )
+
+        series = parse_mapping(value)
+        if series.empty:
+            return series
+
+        if series.index.has_duplicates:
+            raise ValueError(
+                f"Storage order {bid_id!r}: duplicate {field} timestamps."
+            )
+        if (
+            series.index.tz is not None
+            or not series.index.isin(grid).all()
+        ):
+            raise ValueError(
+                f"Storage order {bid_id!r}: {field} timestamps fall "
+                f"outside the naive 96-MTU grid of {date}."
+            )
+        if not np.isfinite(series.to_numpy(dtype=float)).all():
+            raise ValueError(
+                f"Storage order {bid_id!r}: non-finite {field} values."
+            )
+        return series
+
+    frames = []
+
+    for count in case.sim_storage_counts:
+        scenario = cfg.scenario_label(count)
+        path = case.results_dir / scenario / "accepted_orders.csv"
+        accepted = pd.read_csv(path, low_memory=False)
+        require_columns(
+            accepted,
+            {
+                "bid_id", "bid_type", "node", "charge", "discharge",
+                "soc", "efficiency", "starting_energy",
+            },
+            str(path),
+        )
+        storage = accepted[accepted["bid_type"] == "SO"].copy()
+        if storage.empty:
+            raise ValueError(
+                f"[{case.name}/{scenario}] no accepted SO orders "
+                "available for fixed dispatch."
+            )
+        if len(storage) != count:
+            logger.warning(
+                "[%s/%s] summing %s accepted SO orders; %s were configured.",
+                case.name, scenario, len(storage), count,
+            )
+        if set(storage["node"].astype(str)) != {case.storage_zone}:
+            raise ValueError(
+                f"[{case.name}/{scenario}] SO orders must all be in "
+                f"storage zone {case.storage_zone!r}."
+            )
+
+        for row in storage.itertuples(index=False):
+            c = profile(row.charge, "charge", str(row.bid_id))
+            d = profile(row.discharge, "discharge", str(row.bid_id))
+            soc = profile(row.soc, "soc", str(row.bid_id))
+            eta = float(row.efficiency)
+            start = float(row.starting_energy)
+
+            if (
+                not np.isfinite(eta)
+                or not 0.0 <= eta <= 1.0
+                or not np.isfinite(start)
+            ):
+                raise ValueError(
+                    f"Storage order {row.bid_id!r}: invalid efficiency "
+                    "or starting_energy."
+                )
+            if not np.isclose(
+                eta, cfg.EFFICIENCY, rtol=0.0, atol=1e-12
+            ):
+                raise ValueError(
+                    f"Storage order {row.bid_id!r}: efficiency {eta} "
+                    f"differs from staged simulator efficiency {cfg.EFFICIENCY}."
+                )
+            if not np.isclose(
+                start, cfg.STARTING_ENERGY, rtol=0.0, atol=1e-6
+            ):
+                raise ValueError(
+                    f"Storage order {row.bid_id!r}: starting_energy {start} "
+                    f"differs from staged setting {cfg.STARTING_ENERGY}."
+                )
+            if soc.empty:
+                raise ValueError(
+                    f"Storage order {row.bid_id!r}: no SoC profile "
+                    "available to verify the charge convention."
+                )
+
+            # Missing charge/discharge entries mean idle MTUs.
+            c_full = c.reindex(grid, fill_value=0.0)
+            d_full = d.reindex(grid, fill_value=0.0)
+            expected_soc = start + (eta * c_full - d_full).cumsum()
+            worst = float(
+                (soc - expected_soc.reindex(soc.index)).abs().max()
+            )
+            if worst > 1e-6:
+                raise ValueError(
+                    f"[{case.name}/{scenario}] storage order {row.bid_id!r} "
+                    f"fails SoC balance by {worst:.9g} MWh. "
+                    "Expected SoC_t = SoC_start + sum(eta*charge-discharge); "
+                    "charge must be grid-side MWh per MTU."
+                )
+
+        # Reuse the same aggregation helper as the benchmark result loader.
+        charge = sum_mappings(storage["charge"]).reindex(
+            grid, fill_value=0.0
+        )
+        discharge = sum_mappings(storage["discharge"]).reindex(
+            grid, fill_value=0.0
+        )
+        frames.append(pd.DataFrame({
+            "scenario": scenario,
+            "time": grid,
+            "charge_mwh": charge.to_numpy(dtype=float),
+            "discharge_mwh": discharge.to_numpy(dtype=float),
+        }))
+
+    if not frames:
+        raise ValueError(
+            f"[{case.name}] no storage counts configured for fixed dispatch."
+        )
+
+    output_csv.parent.mkdir(parents=True, exist_ok=True)
+    pd.concat(frames, ignore_index=True).to_csv(
+        output_csv, index=False
+    )
+    return output_csv
+
+
 def stage_simulator_inputs(case: cfg.Case) -> Path:
     """
     Write the simulator input of one case below SIMULATOR_INPUT_ROOT/<case>:
@@ -1023,7 +1206,17 @@ def stage_simulator_inputs(case: cfg.Case) -> Path:
             part.to_csv(coupling_dir / cfg.SIM_COUPLING_FILE_TEMPLATE.format(date=day), index=False)
         files["coupling"] = str(coupling_dir)
 
-    # 4. Case specification for the manual simulator run.
+    # 4. Prescribed benchmark fleet dispatch, when enabled.
+    dispatch_file = None
+    if "fixed_dispatch" in case.sim_dispatch_modes:
+        dispatch_dir = _empty_dir(input_dir / "dispatch")
+        dispatch_target = write_benchmark_dispatch(
+            case, date, dispatch_dir / "benchmark_dispatch.csv"
+        )
+        dispatch_file = str(dispatch_target.relative_to(input_dir))
+        files["dispatch"] = str(dispatch_dir)
+
+    # 5. Case specification for the manual simulator run.
     spec = {
         "case": case.name,
         "regime": case.name,
@@ -1041,11 +1234,13 @@ def stage_simulator_inputs(case: cfg.Case) -> Path:
         "benchmark_results_dir": str(case.results_dir),
         "output_root": str(cfg.SIMULATOR_OUTPUT_ROOT),
         "files": files,
+        "dispatch_modes": list(case.sim_dispatch_modes),
+        "dispatch_file": dispatch_file,
         "curve_conversion": {
             "enabled": cfg.SIM_CURVE_CONVERT,
             "ramp_width_eur_mwh": cfg.SIM_CURVE_RAMP_WIDTH,
             **curve_stats,
-        },
+        },            
     }
     (input_dir / "simulator_case.json").write_text(json.dumps(spec, indent=2), encoding="utf-8")
     return input_dir
