@@ -1262,7 +1262,7 @@ class LearningStrategy(BaseStrategy):
         act_dim (int): The action dimension.
         unique_obs_dim (int): The unique observation dimension.
         num_timeseries_obs_dim (int): The number of observation timeseries dimension.
-        learning_role (Learning): The learning role orchestrating the learning.
+        learning_role (LearningRole): The learning role orchestrating the learning.
 
     Args:
         *args (list): The arguments.

@@ -10,7 +10,7 @@ import pytest
 try:
     from assume.common.base import LearningConfig
     from assume.reinforcement_learning.learning_role import (
-        Learning,
+        LearningRole,
         LearningStrategy,
     )
     from assume.reinforcement_learning.neural_network_architecture import (
@@ -46,7 +46,7 @@ def test_learning_init():
     }
 
     # test init
-    learn = Learning(config["learning_config"], start=start, end=end)
+    learn = LearningRole(config["learning_config"], start=start, end=end)
     assert len(learn.rl_strats) == 0
 
     # we need to add learning strategies first
@@ -97,7 +97,7 @@ async def learning_role():
         ),
     }
 
-    learning_role = Learning(config["learning_config"], start=start, end=end)
+    learning_role = LearningRole(config["learning_config"], start=start, end=end)
     learning_role.rl_strats["unit_1"] = LearningStrategy(
         **config, learning_role=learning_role
     )
@@ -332,7 +332,7 @@ async def test_atomic_swap_concurrent_writes(learning_role):
 
 
 def _make_learning_for_eval(early_stopping_steps=2, early_stopping_threshold=0.05):
-    learn = Learning(
+    learn = LearningRole(
         LearningConfig(
             train_freq="1h",
             algorithm="matd3",
@@ -404,7 +404,7 @@ def test_compare_and_save_policies_early_stopping_still_records_other_metrics():
 def test_load_inter_episodic_data_applies_noise_decay():
     from assume.reinforcement_learning.learning_utils import NormalActionNoise
 
-    learn = Learning(
+    learn = LearningRole(
         LearningConfig(
             train_freq="1h",
             algorithm="matd3",

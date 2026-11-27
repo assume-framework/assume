@@ -30,7 +30,7 @@ from assume.reinforcement_learning.tensorboard_logger import TensorBoardLogger
 logger = logging.getLogger(__name__)
 
 
-class Learning(Role):
+class LearningRole(Role):
     """
     This class manages the learning process of reinforcement learning agents, including initializing key components such as
     neural networks, replay buffer, and learning hyperparameters. It handles both training and evaluation modes based on

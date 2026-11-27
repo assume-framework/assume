@@ -22,7 +22,7 @@ class RLAlgorithm:
 
     def __init__(
         self,
-        # init learning_role as object of Learning class
+        # init learning_role as object of LearningRole class
         learning_role,
     ):
         super().__init__()

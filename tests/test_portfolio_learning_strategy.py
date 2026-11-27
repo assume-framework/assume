@@ -16,12 +16,12 @@ from assume.common.forecaster import PowerplantForecaster, UnitsOperatorForecast
 from assume.common.market_objects import MarketConfig, MarketProduct
 
 try:
-    from assume.reinforcement_learning import Learning
+    from assume.reinforcement_learning import LearningRole
     from assume.strategies.portfolio_learning_strategies import (
         PortfolioLearningStrategy,
     )
 except ImportError:
-    Learning = None
+    LearningRole = None
     PortfolioLearningStrategy = None
 
 from assume.strategies.naive_strategies import EnergyNaiveStrategy
@@ -105,7 +105,7 @@ def portfolio_units_operator():
 @pytest.fixture
 def portfolio_strategy():
     """
-    Create a PortfolioLearningStrategy together with an initialised Learning role.
+    Create a PortfolioLearningStrategy together with an initialised LearningRole.
 
     initialize_policy() must be called explicitly here because
     PortfolioLearningStrategy.get_actions() accesses self.actor.min_output /
@@ -117,7 +117,7 @@ def portfolio_strategy():
         learning_mode=True,
         training_episodes=3,
     )
-    lr = Learning(learning_config, start, end)
+    lr = LearningRole(learning_config, start, end)
     strategy = PortfolioLearningStrategy(
         learning_role=lr,
         unit_id="test_portfolio_operator",

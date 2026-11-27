@@ -23,6 +23,8 @@ Upcoming Release
   - **Faster** ``FastSeries`` **and** ``FastIndex`` (#958): Date lookups and datetime slices are cached on the index, and single datetimes are checked first in ``[]``, ``.loc`` and ``.at``, which makes these accesses about 5x faster. A two-week run of ``example_03`` takes about a quarter less time.
   - **Breaking:** ``FastSeries[]`` **slices only take datetimes** (#958): Integer slices like ``s[2:4]`` now raise a ``TypeError``, use ``s.iloc[2:4]`` for positional slicing instead. ``.loc`` and ``.at`` now return the series itself and ``.iat`` returns ``.iloc``, so ``FastSeriesLocIndexer``, ``FastSeriesAtIndexer`` and ``FastSeriesIatIndexer`` are no longer exported from ``assume.common.fast_pandas``.
   - **Faster cost calculation** (#955): ``calculate_costs`` reads and writes the dispatched interval at once instead of per time step. This speeds up simulations where each dispatch covers several time steps, e.g. by about 4 % for example_01f with daily clearing.
+**Other Changes:**
+  - **Renamed** ``Learning`` **to** ``LearningRole``: Import it with ``from assume.reinforcement_learning import LearningRole``.
 
 **Documentation:**
   - **Conventions page** (#944): New page that collects the conventions used in ASSUME, i.e. that naive datetimes are UTC (and which helpers to use instead of ``datetime.timestamp()``, ``datetime.fromtimestamp()`` and ``rrule``), that timestamps label the start of a time step, the definition of the state of charge and the sign conventions of trades, storages, redispatch and ramps.
