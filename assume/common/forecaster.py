@@ -1171,6 +1171,16 @@ class ExchangeForecaster(UnitForecaster):
         )
 
 
+class MarketForecaster(UnitForecaster):
+    """Forecaster owned by a market.
+
+    Gives a market, e.g. a market which learns its price cap, forecasts of the market prices
+    and residual loads. Like the :class:`UnitsOperatorForecaster`, it reuses the price and
+    residual load lifecycle of :class:`UnitForecaster` and is initialized against all units
+    and markets of the world. Its ``availability`` is not used.
+    """
+
+
 class UnitsOperatorForecaster(UnitForecaster):
     """Forecaster owned by a units operator (rather than a single unit).
 

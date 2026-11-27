@@ -9,6 +9,7 @@ from operator import itemgetter
 
 from mango import AgentAddress, Performatives, Role, create_acl, sender_addr
 
+from assume.common.forecaster import MarketForecaster
 from assume.common.market_objects import (
     ClearingMessage,
     DataRequestMessage,
@@ -108,6 +109,8 @@ class MarketRole(MarketMechanism, Role):
             )
         self.registered_agents = {}
         self.open_auctions = set()
+        # forecasts of the market, set by the world if the market needs them
+        self.forecaster: MarketForecaster | None = None
         self.all_orders = []
         self.results = []
         if marketconfig.price_tick:

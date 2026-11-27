@@ -37,7 +37,11 @@ from assume.common import (
 )
 from assume.common.base import DEFAULT_LEARNING_LEVEL, LearningConfig
 from assume.common.forecast_algorithms import get_forecast_registries
-from assume.common.forecaster import UnitForecaster, UnitsOperatorForecaster
+from assume.common.forecaster import (
+    MarketForecaster,
+    UnitForecaster,
+    UnitsOperatorForecaster,
+)
 from assume.common.market_timing import check_market_timing
 from assume.common.utils import datetime2timestamp, timestamp2datetime
 from assume.markets import MarketRole, clearing_mechanisms
@@ -191,6 +195,7 @@ class World:
         self.scenario_data = {}
         self.market_operators: dict[str, RoleAgent] = {}
         self.markets: dict[str, MarketConfig] = {}
+        self.market_forecasters: dict[str, MarketForecaster] = {}
         self.unit_operators: dict[str, UnitsOperator] = {}
         self.units: dict[str, BaseUnit] = {}
         self.unit_types = unit_types
@@ -691,7 +696,12 @@ class World:
             )
         self.market_operators[id] = market_operator_agent
 
-    def add_market(self, market_operator_id: str, market_config: MarketConfig) -> None:
+    def add_market(
+        self,
+        market_operator_id: str,
+        market_config: MarketConfig,
+        forecaster: MarketForecaster | None = None,
+    ) -> None:
         """
         Add a market to the simulation by creating a market role based on the specified market mechanism in the market
         configuration. Then, add this role to the specified market operator and append the market configuration to the list
@@ -700,6 +710,7 @@ class World:
         Args:
             market_operator_id (str): The identifier of the market operator to which the market will be added.
             market_config (MarketConfig): The configuration for the market to be added.
+            forecaster (MarketForecaster, optional): Forecasts of the market, initialized in init_forecasts. Defaults to None.
 
         Returns:
             None
@@ -730,6 +741,10 @@ class World:
                 f"World start: {self.start}, end: {self.end}.)"
             )
             raise ValueError(msg)
+
+        market_role.forecaster = forecaster
+        if forecaster is not None:
+            self.market_forecasters[market_config.market_id] = forecaster
 
         market_operator.add_role(market_role)
         market_operator.markets.append(market_config)
@@ -944,6 +959,7 @@ class World:
         """
         self.market_operators = {}
         self.markets = {}
+        self.market_forecasters = {}
         self.unit_operators = {}
         self.units = {}
         self.forecast_providers = {}
@@ -1021,6 +1037,16 @@ class World:
             if operator.forecaster._registries is None:
                 operator.forecaster._registries = registries
             operator.forecaster.initialize(
+                units,
+                markets,
+                forecast_df,
+            )
+
+        # market forecasters are initialized like the operator-level forecasters
+        for forecaster in self.market_forecasters.values():
+            if forecaster._registries is None:
+                forecaster._registries = registries
+            forecaster.initialize(
                 units,
                 markets,
                 forecast_df,

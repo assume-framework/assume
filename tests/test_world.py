@@ -3,9 +3,15 @@
 # SPDX-License-Identifier: MIT
 
 import asyncio
+from datetime import timedelta
+from unittest.mock import MagicMock
+
+import dateutil.rrule as rr
 
 from assume import World
-from assume.common.forecaster import DemandForecaster
+from assume.common.forecaster import DemandForecaster, MarketForecaster
+from assume.common.market_objects import MarketConfig, MarketProduct
+from assume.markets import MarketRole
 from assume.scenario.loader_csv import load_scenario_folder
 from assume.units.demand import Demand
 from assume.world import create_learning_configs
@@ -92,3 +98,28 @@ def test_create_learning_configs():
     assert learning_configs["markets"].training_episodes == 20
     assert learning_configs["markets"].learning_rate == 0.01
     assert shared_config.learning_mode is True
+
+
+def test_world_market_forecaster():
+    world = setup_simple_world()
+    world.add_market_operator("market_operator")
+    market_config = MarketConfig(
+        "EOM",
+        opening_hours=rr.rrule(rr.DAILY, dtstart=world.start, until=world.end),
+        market_products=[MarketProduct(timedelta(days=1), 1, timedelta(days=1))],
+    )
+    forecaster = MagicMock(spec=MarketForecaster, _registries=None)
+    world.add_market("market_operator", market_config, forecaster=forecaster)
+
+    market_role = next(
+        role
+        for role in world.market_operators["market_operator"].roles
+        if isinstance(role, MarketRole)
+    )
+    assert market_role.forecaster is forecaster
+
+    # initialized against all units and markets of the world
+    world.init_forecasts()
+    assert forecaster._registries is not None
+    forecaster.initialize.assert_called_once()
+    assert list(forecaster.initialize.call_args.args[1]) == [market_config]
