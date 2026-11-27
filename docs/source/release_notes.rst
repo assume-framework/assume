@@ -27,7 +27,7 @@ Upcoming Release
 
 **Other Changes:**
   - **Renamed** ``Learning`` **to** ``LearningRole``: Import it with ``from assume.reinforcement_learning import LearningRole``.
-  - **Learning data per level**: ``rl_params`` and ``rl_grad_params`` have a new column ``level``, and ``LearningRole.rl_strats``, ``buffer`` and ``rl_algorithm`` are dicts per level. Strategies and algorithms get a ``LevelView`` of their level, which works like the single-level learning role before.
+  - **Learning data per level**: ``rl_params`` and ``rl_grad_params`` have a new column ``level``, TensorBoard logs each level in ``tensorboard/<simulation_id>/<level>``, and ``LearningRole.rl_strats``, ``buffer`` and ``rl_algorithm`` are dicts per level. Strategies and algorithms get a ``LevelView`` of their level, which works like the single-level learning role before.
 
 **Documentation:**
   - **Conventions page** (#944): New page that collects the conventions used in ASSUME, i.e. that naive datetimes are UTC (and which helpers to use instead of ``datetime.timestamp()``, ``datetime.fromtimestamp()`` and ``rrule``), that timestamps label the start of a time step, the definition of the state of charge and the sign conventions of trades, storages, redispatch and ramps.

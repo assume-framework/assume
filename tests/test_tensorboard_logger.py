@@ -82,7 +82,7 @@ def test_initialization():
     assert logger.simulation_id == "sim_1"
     assert logger.learning_mode is True
     assert logger.evaluation_mode is False
-    assert logger.episodes_collecting_initial_experience == 0
+    assert logger.episodes_collecting_initial_experience == {"units": 0}
     assert logger.episode == 1
 
 
@@ -105,7 +105,7 @@ def test_update_tensorboard_training_mode(
         learning_mode=True,
     )
     logger.db = mock_db
-    logger.writer = mock_writer
+    logger.writers["units"] = mock_writer
 
     # Execute
     logger.update_tensorboard()
@@ -130,3 +130,26 @@ def test_update_tensorboard_training_mode(
         "03_grad/12_critic_max_grad_norm",
     ]
     assert all(metric in metrics_logged for metric in expected_metrics)
+
+
+@pytest.mark.require_learning
+def test_update_tensorboard_per_level():
+    """Each learning level is logged with its own writer, which is closed afterwards"""
+    logger = TensorBoardLogger(
+        db_uri="sqlite:///:memory:",
+        simulation_id="sim_1",
+        learning_mode=True,
+        episodes_collecting_initial_experience={"units": 2, "markets": 5},
+    )
+    writer = Mock()
+    logger.writers["markets"] = writer
+
+    with patch.object(logger, "_update_tensorboard_of_level") as update_level:
+        logger.update_tensorboard()
+
+    assert [call.args for call in update_level.call_args_list] == [
+        ("units", "02_train"),
+        ("markets", "02_train"),
+    ]
+    writer.close.assert_called_once()
+    assert logger.writers == {}

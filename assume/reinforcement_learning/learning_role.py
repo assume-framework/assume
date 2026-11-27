@@ -879,7 +879,11 @@ class LearningRole(Role):
             evaluation_mode=self.shared_config.evaluation_mode,
             episode=episode,
             eval_episode=eval_episode,
-            episodes_collecting_initial_experience=self.shared_config.episodes_collecting_initial_experience,
+            episodes_collecting_initial_experience={
+                level: config.episodes_collecting_initial_experience
+                for level, config in self.learning_config.items()
+                if config.learning_mode
+            },
         )
 
         # Parameters required for sending data to the output role
