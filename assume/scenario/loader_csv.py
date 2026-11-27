@@ -15,6 +15,7 @@ import pandas as pd
 import yaml
 from tqdm import tqdm
 
+from assume.common.base import DEFAULT_LEARNING_LEVEL
 from assume.common.exceptions import AssumeException
 from assume.common.fast_pandas import FastIndex, FastSeries
 from assume.common.forecaster import (
@@ -292,6 +293,41 @@ def load_dsm_units(
             ]
 
     return unit_type_dict
+
+
+def get_learning_dicts(config: dict) -> dict[str, dict]:
+    """
+    Get the learning settings per learning level from the config of a study case.
+
+    The units learn with the ``learning_config`` of the ``units_config`` and a market with the
+    ``learning_config`` in its market config. The top-level ``learning_config`` holds the settings
+    shared by all levels. Without levels, it is the learning config of the units.
+
+    Args:
+        config (dict): The config of the study case.
+
+    Returns:
+        dict[str, dict]: The learning settings per level. These are the dicts of the config itself,
+        so that changes are kept for the following episodes.
+    """
+    learning_dicts = {}
+    units_learning_dict = config.get("units_config", {}).get("learning_config")
+    if units_learning_dict:
+        learning_dicts[DEFAULT_LEARNING_LEVEL] = units_learning_dict
+
+    market_learning_dicts = [
+        market_config["learning_config"]
+        for market_config in config.get("markets_config", {}).values()
+        if market_config.get("learning_config")
+    ]
+    if len(market_learning_dicts) > 1:
+        raise ValueError("Only one market with a learning_config is supported.")
+    if market_learning_dicts:
+        learning_dicts["markets"] = market_learning_dicts[0]
+
+    if not learning_dicts and config.get("learning_config"):
+        learning_dicts[DEFAULT_LEARNING_LEVEL] = config["learning_config"]
+    return learning_dicts
 
 
 def replace_paths(config: dict, inputs_path: str):
@@ -634,9 +670,10 @@ def load_config_and_create_forecaster(
     if not study_case:
         study_case = list(config.keys())[0]
     config = config[study_case]
-    learning_config = config.get("learning_config", {})
-    learning_mode = learning_config.get("learning_mode", False) or learning_config.get(
-        "continue_learning", False
+    learning_mode = any(
+        learning_dict.get("learning_mode", False)
+        or learning_dict.get("continue_learning", False)
+        for learning_dict in get_learning_dicts(config).values()
     )
 
     # Set seed, or disable with `seed: null` in config
@@ -1034,29 +1071,47 @@ def setup_world(
         )
 
     # handle initial learning parameters before learning_role exists
-    learning_dict = config.get("learning_config", {})
+    shared_learning_dict = config.get("learning_config", {})
+    learning_dicts = get_learning_dicts(config)
+    has_levels = any(
+        level_dict is not shared_learning_dict for level_dict in learning_dicts.values()
+    )
     # those settings need to be overridden before passing to the LearningConfig
-    if learning_dict:
+    for level, level_dict in learning_dicts.items():
         # make sure that continue_learning implies learning_mode
-        if learning_dict.get("continue_learning"):
-            learning_dict["learning_mode"] = True
+        if level_dict.get("continue_learning"):
+            level_dict["learning_mode"] = True
         # determined by learning loop in run_learning()
-        learning_dict["evaluation_mode"] = evaluation_mode
+        level_dict["evaluation_mode"] = evaluation_mode
 
         if terminate_learning:
-            learning_dict["learning_mode"] = False
-            learning_dict["evaluation_mode"] = False
+            level_dict["learning_mode"] = False
+            level_dict["evaluation_mode"] = False
 
         # default path for saving trained policies is set here because
         # a) depends on the simulation_id
         # b) it is set relative to inputs_path in replace_paths() below
-        if not learning_dict.get("trained_policies_save_path"):
-            learning_dict["trained_policies_save_path"] = (
-                f"learned_strategies/{simulation_id}"
+        if not level_dict.get("trained_policies_save_path"):
+            level_dict["trained_policies_save_path"] = (
+                f"learned_strategies/{simulation_id}/{level}"
+                if has_levels
+                else f"learned_strategies/{simulation_id}"
             )
 
     # learning mode always needed for reading units below
-    learning_mode = learning_dict.get("learning_mode", False)
+    learning_mode = any(
+        level_dict.get("learning_mode", False) for level_dict in learning_dicts.values()
+    )
+    learning_dict = (
+        {
+            "shared": shared_learning_dict,
+            "levels": learning_dicts,
+            "learning_mode": learning_mode,
+            "evaluation_mode": evaluation_mode,
+        }
+        if has_levels
+        else shared_learning_dict
+    )
 
     # all paths should be relative to the inputs_path
     config = replace_paths(config, scenario_data["path"])
@@ -1219,7 +1274,7 @@ def setup_world(
     if (
         world.learning_mode
         and world.learning_role is not None
-        and len(world.learning_role.rl_strats) == 0
+        and not world.learning_role.active_levels
     ):
         raise ValueError("No RL units/strategies were provided!")
 
@@ -1358,13 +1413,19 @@ def run_learning(
     temp_csv_path = world.export_csv_path
     world.export_csv_path = ""
 
+    learning_role = world.learning_role
+    active_levels = learning_role.active_levels
+
     # initialize policies already here to set the obs_dim and act_dim in the learning role
-    world.learning_role.rl_algorithm.initialize_policy()
+    for level in active_levels:
+        learning_role.rl_algorithm[level].initialize_policy()
 
     # check if we already stored policies for this simulation
-    save_path = world.learning_role.learning_config.trained_policies_save_path
-    continue_learning = world.learning_role.learning_config.continue_learning
-    confirm_learning_save_path(save_path, continue_learning)
+    for level in active_levels:
+        level_config = learning_role.learning_config[level]
+        confirm_learning_save_path(
+            level_config.trained_policies_save_path, level_config.continue_learning
+        )
 
     # also remove tensorboard logs
     tensorboard_path = Path("tensorboard") / world.scenario_data["simulation_id"]
@@ -1374,14 +1435,17 @@ def run_learning(
     # -----------------------------------------
     # Information that needs to be stored across episodes, aka one simulation run
     inter_episodic_data = {
-        "buffer": ReplayBuffer(
-            buffer_size=world.learning_role.learning_config.replay_buffer_size,
-            obs_dim=world.learning_role.rl_algorithm.obs_dim,
-            act_dim=world.learning_role.rl_algorithm.act_dim,
-            n_rl_units=len(world.learning_role.rl_strats),
-            device=world.learning_role.device,
-            float_type=world.learning_role.float_type,
-        ),
+        "buffer": {
+            level: ReplayBuffer(
+                buffer_size=learning_role.learning_config[level].replay_buffer_size,
+                obs_dim=learning_role.rl_algorithm[level].obs_dim,
+                act_dim=learning_role.rl_algorithm[level].act_dim,
+                n_rl_units=len(learning_role.rl_strats[level]),
+                device=learning_role.device,
+                float_type=learning_role.float_type,
+            )
+            for level in active_levels
+        },
         "actors_and_critics": None,
         "max_eval": defaultdict(lambda: -1e9),
         "all_eval": defaultdict(list),
@@ -1390,19 +1454,22 @@ def run_learning(
         "eval_episodes_done": 0,
     }
 
-    world.learning_role.load_inter_episodic_data(inter_episodic_data)
+    learning_role.load_inter_episodic_data(inter_episodic_data)
 
-    validation_interval = world.learning_role.determine_validation_interval()
+    validation_interval = learning_role.determine_validation_interval()
+    # all levels collect their initial experience before the first evaluation
+    initial_experience_episodes = learning_role.max_initial_experience_episodes()
 
     # sync train frequency with simulation horizon once at the beginning of training and overwrite scenario data
-    world.scenario_data["config"]["learning_config"]["train_freq"] = (
-        world.learning_role.sync_train_freq_with_simulation_horizon()
-    )
+    learning_dicts = get_learning_dicts(world.scenario_data["config"])
+    train_freqs = learning_role.sync_train_freq_with_simulation_horizon()
+    for level, train_freq in train_freqs.items():
+        learning_dicts[level]["train_freq"] = train_freq
 
     eval_episode = 1
 
     for episode in tqdm(
-        range(1, world.learning_role.learning_config.training_episodes + 1),
+        range(1, learning_role.shared_config.training_episodes + 1),
         desc="Training Episodes",
     ):
         # -----------------------------------------
@@ -1426,9 +1493,7 @@ def run_learning(
         # evaluation run:
         if (
             episode % validation_interval == 0
-            and episode
-            >= world.learning_role.learning_config.episodes_collecting_initial_experience
-            + validation_interval
+            and episode >= initial_experience_episodes + validation_interval
         ):
             world.reset()
 
@@ -1473,14 +1538,8 @@ def run_learning(
         world.reset()
 
         # save the policies after each episode in case the simulation is stopped or crashes
-        if (
-            episode
-            >= world.learning_role.learning_config.episodes_collecting_initial_experience
-            + validation_interval
-        ):
-            world.learning_role.rl_algorithm.save_params(
-                directory=f"{world.learning_role.learning_config.trained_policies_save_path}/last_policies"
-            )
+        if episode >= initial_experience_episodes + validation_interval:
+            world.learning_role.save_policies("last_policies")
 
     # container shutdown implicitly with new initialisation
     logger.info("################")
@@ -1490,9 +1549,11 @@ def run_learning(
     world.reset()
 
     # latest policies for final simulation run
-    world.scenario_data["config"]["learning_config"]["trained_policies_load_path"] = (
-        f"{world.learning_role.learning_config.trained_policies_save_path}/last_policies"
-    )
+    for level, learning_dict in learning_dicts.items():
+        save_path = world.learning_role.learning_config[
+            level
+        ].trained_policies_save_path
+        learning_dict["trained_policies_load_path"] = f"{save_path}/last_policies"
 
     # load scenario for evaluation
     setup_world(

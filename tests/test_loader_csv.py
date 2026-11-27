@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 from assume.scenario.loader_csv import (
+    get_learning_dicts,
     get_unit_forecast_algorithms,
     load_config_and_create_forecaster,
     setup_world,
@@ -211,3 +212,30 @@ def test_csv_loader_shares_fuel_prices():
     assert first.fuel_prices.keys() == second.fuel_prices.keys()
     for fuel in first.fuel_prices:
         assert first.fuel_prices[fuel] is second.fuel_prices[fuel]
+
+
+def test_get_learning_dicts():
+    flat_config = {"learning_config": {"learning_mode": True}}
+    assert get_learning_dicts(flat_config) == {"units": {"learning_mode": True}}
+
+    config = {
+        "learning_config": {"training_episodes": 10},
+        "units_config": {"learning_config": {"train_freq": "12h"}},
+        "markets_config": {
+            "EOM": {"learning_config": {"train_freq": "24h"}},
+            "CRM": {},
+        },
+    }
+    learning_dicts = get_learning_dicts(config)
+    assert learning_dicts == {
+        "units": {"train_freq": "12h"},
+        "markets": {"train_freq": "24h"},
+    }
+    # the dicts of the config are returned, so that changes are kept
+    assert (
+        learning_dicts["markets"] is config["markets_config"]["EOM"]["learning_config"]
+    )
+
+    config["markets_config"]["CRM"]["learning_config"] = {"train_freq": "4h"}
+    with pytest.raises(ValueError, match="Only one market"):
+        get_learning_dicts(config)

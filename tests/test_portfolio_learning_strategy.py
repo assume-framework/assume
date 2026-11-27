@@ -11,7 +11,7 @@ import pytest
 from dateutil import rrule as rr
 from dateutil.relativedelta import relativedelta as rd
 
-from assume.common.base import LearningConfig
+from assume.common.base import DEFAULT_LEARNING_LEVEL, LearningConfig
 from assume.common.forecaster import PowerplantForecaster, UnitsOperatorForecaster
 from assume.common.market_objects import MarketConfig, MarketProduct
 
@@ -117,7 +117,9 @@ def portfolio_strategy():
         learning_mode=True,
         training_episodes=3,
     )
-    lr = LearningRole(learning_config, start, end)
+    lr = LearningRole(learning_config, start, end).get_level_view(
+        DEFAULT_LEARNING_LEVEL
+    )
     strategy = PortfolioLearningStrategy(
         learning_role=lr,
         unit_id="test_portfolio_operator",

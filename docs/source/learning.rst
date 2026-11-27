@@ -172,6 +172,41 @@ based on global information. The following graph shows the information flow.
 The learning role orchestrates this learning process. It initializes the training process, handles the algorithms and manages the experiences gained in a buffer.
 You can read more about the different algorithms and the learning role in :doc:`learning_algorithm`.
 
+.. _learning_levels:
+
+Learning on Several Levels
+--------------------------
+
+Agents can learn on several levels at the same time, e.g. power plants on the level ``units`` and a market on the level ``markets``.
+Each level has its own learning config, replay buffer and RL algorithm, while the training episodes, the evaluation and early stopping are shared.
+The levels are defined in the config of the study case:
+
+.. code-block:: yaml
+
+  learning_config:        # shared by all levels
+    training_episodes: 100
+    validation_episodes_interval: 5
+    device: cpu
+
+  units_config:
+    learning_config:      # level "units"
+      learning_mode: true
+      episodes_collecting_initial_experience: 5
+      train_freq: 24h
+
+  markets_config:
+    EOM:
+      # ... market settings
+      learning_config:    # level "markets"
+        learning_mode: true
+        episodes_collecting_initial_experience: 20
+        train_freq: 24h
+
+Each level uses the shared settings unless it sets them itself. A level stops its initial exploration after its own
+``episodes_collecting_initial_experience``, so the units can start learning before the market. The first evaluation takes
+place when all levels collected their initial experience. So far, only one market can learn.
+Without these level configs, the top-level ``learning_config`` is the config of the units.
+
 .. _learning_runtime:
 
 Runtime and Memory Requirements

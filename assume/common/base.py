@@ -1113,6 +1113,10 @@ class BaseStrategy:
         unit.forecaster.update(*args, **kwargs)
 
 
+# learning level of the units, also used for a learning_config without levels
+DEFAULT_LEARNING_LEVEL = "units"
+
+
 @dataclass
 class LearningConfig:
     """

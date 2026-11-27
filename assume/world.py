@@ -35,7 +35,7 @@ from assume.common import (
     WriteOutput,
     mango_codec_factory,
 )
-from assume.common.base import LearningConfig
+from assume.common.base import DEFAULT_LEARNING_LEVEL, LearningConfig
 from assume.common.forecast_algorithms import get_forecast_registries
 from assume.common.forecaster import UnitForecaster, UnitsOperatorForecaster
 from assume.common.market_timing import check_market_timing
@@ -56,6 +56,44 @@ logging.basicConfig(level=logging.INFO, handlers=handlers)
 logging.getLogger("mango").setLevel(logging.WARNING)
 
 logger = logging.getLogger(__name__)
+
+
+def create_learning_configs(
+    learning_dict: dict,
+) -> tuple[dict[str, LearningConfig] | None, LearningConfig | None]:
+    """
+    Create the learning configs per learning level and the shared learning config.
+
+    A ``learning_dict`` with ``levels`` holds a dict of settings per level and the ``shared``
+    settings, which are the defaults of all levels. A flat ``learning_dict`` is the config of
+    the units level and of the shared settings.
+
+    Args:
+        learning_dict (dict): The learning settings.
+
+    Returns:
+        tuple: The learning config per level and the shared learning config, both None without learning_dict.
+    """
+    if not learning_dict:
+        return None, None
+
+    if "levels" not in learning_dict:
+        learning_config = LearningConfig(**learning_dict)
+        return {DEFAULT_LEARNING_LEVEL: learning_config}, learning_config
+
+    shared_dict = learning_dict.get("shared", {})
+    learning_configs = {
+        level: LearningConfig(**{**shared_dict, **level_dict})
+        for level, level_dict in learning_dict["levels"].items()
+    }
+    shared_config = LearningConfig(
+        **{
+            **shared_dict,
+            "learning_mode": learning_dict.get("learning_mode", False),
+            "evaluation_mode": learning_dict.get("evaluation_mode", False),
+        }
+    )
+    return learning_configs, shared_config
 
 
 class World:
@@ -199,7 +237,7 @@ class World:
             simulation_id (str): The unique identifier for the simulation.
             save_frequency_hours (int): The frequency (in hours) at which to save simulation data.
             bidding_params (dict, optional): Parameters for bidding. Defaults to an empty dictionary.
-            learning_dict (dict, optional): Configuration for the learning process. Defaults to an empty dictionary.
+            learning_dict (dict, optional): Configuration for the learning process, flat or per learning level (see :func:`create_learning_configs`). Defaults to an empty dictionary.
             episode (int, optional): The episode number for learning. Defaults to 1.
             eval_episode (int, optional): The episode number for evaluation. Defaults to 1.
             manager_address: The address of the manager.
@@ -221,10 +259,9 @@ class World:
         self.start = start
         self.end = end
 
-        if not learning_dict:
-            self.learning_config: LearningConfig = None
-        else:
-            self.learning_config = LearningConfig(**learning_dict)
+        self.learning_config, self.shared_learning_config = create_learning_configs(
+            learning_dict
+        )
 
         # initiate learning if the learning mode is on and hence we want to learn new strategies
         self.learning_mode = learning_dict.get("learning_mode", False)
@@ -241,7 +278,7 @@ class World:
 
         # update simulation description when learning
         if self.learning_config:
-            if self.learning_config.evaluation_mode:
+            if self.shared_learning_config.evaluation_mode:
                 self.simulation_desc = f"Evaluation Episode {eval_episode}"
             elif self.learning_mode:
                 self.simulation_desc = f"Training Episode {episode}"
@@ -311,12 +348,17 @@ class World:
 
         from assume.reinforcement_learning.learning_role import LearningRole
 
-        # create LearningConfig object
         self.learning_role = LearningRole(
-            learning_config=self.learning_config, start=self.start, end=self.end
+            learning_config=self.learning_config,
+            start=self.start,
+            end=self.end,
+            shared_config=self.shared_learning_config,
         )
 
-        if self.learning_config.learning_mode or self.learning_config.evaluation_mode:
+        if any(
+            config.learning_mode or config.evaluation_mode
+            for config in self.learning_config.values()
+        ):
             # if so, we initiate the rl learning role with parameters
             rl_agent = agent_composed_of(
                 self.learning_role,
@@ -575,7 +617,9 @@ class World:
                         )
                     strategy_instances[strategy] = self.bidding_strategies[strategy](
                         unit_id=unit_id,
-                        learning_role=self.learning_role,
+                        learning_role=self.learning_role.get_level_view(
+                            DEFAULT_LEARNING_LEVEL
+                        ),
                         **bidding_params,
                     )
                 else:

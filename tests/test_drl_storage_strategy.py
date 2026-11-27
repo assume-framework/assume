@@ -8,7 +8,7 @@ from unittest.mock import patch
 import pandas as pd
 import pytest
 
-from assume.common.base import LearningConfig
+from assume.common.base import DEFAULT_LEARNING_LEVEL, LearningConfig
 from assume.common.forecaster import UnitForecaster
 
 try:
@@ -43,7 +43,9 @@ def storage_unit() -> Storage:
 
     index = pd.date_range("2023-06-30 22:00:00", periods=48, freq="h")
     ff = UnitForecaster(index, market_prices={"test_market": 50})
-    learning_role = LearningRole(config["learning_config"], index[0], index[-1])
+    learning_role = LearningRole(
+        config["learning_config"], index[0], index[-1]
+    ).get_level_view(DEFAULT_LEARNING_LEVEL)
     return Storage(
         id="test_storage",
         unit_operator="test_operator",

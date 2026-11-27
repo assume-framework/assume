@@ -7,7 +7,7 @@ from datetime import datetime
 import pandas as pd
 import pytest
 
-from assume.common.base import LearningConfig
+from assume.common.base import DEFAULT_LEARNING_LEVEL, LearningConfig
 from assume.common.forecaster import PowerplantForecaster
 
 try:
@@ -44,7 +44,9 @@ def power_plant() -> PowerPlant:
             training_episodes=3,
         ),
     }
-    learning_role = LearningRole(config["learning_config"], start, end)
+    learning_role = LearningRole(config["learning_config"], start, end).get_level_view(
+        DEFAULT_LEARNING_LEVEL
+    )
 
     return PowerPlant(
         id="test_pp",
@@ -101,7 +103,9 @@ def test_learning_strategies_parametrized(
         ),
     }
 
-    learning_role = LearningRole(config["learning_config"], start, end)
+    learning_role = LearningRole(config["learning_config"], start, end).get_level_view(
+        DEFAULT_LEARNING_LEVEL
+    )
     # Override the strategy
     power_plant.bidding_strategies[mc.market_id] = strategy_class(
         learning_role=learning_role, **config
