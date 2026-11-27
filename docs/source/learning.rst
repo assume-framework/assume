@@ -197,11 +197,15 @@ The levels are defined in the config of the study case:
   markets_config:
     EOM:
       # ... market settings
+      market_strategy: market_learning
+      out_of_bounds_orders: reject
       learning_config:    # level "markets"
         learning_mode: true
         episodes_collecting_initial_experience: 20
         train_freq: 24h
 
+The ``market_strategy`` ``market_learning`` learns the price cap (``maximum_bid_price``) of the market once per episode, rewarded
+by the social welfare of the episode. With ``out_of_bounds_orders: reject``, supply bids above the cap are rejected (see :doc:`market_config`).
 Each level uses the shared settings unless it sets them itself. A level stops its initial exploration after its own
 ``episodes_collecting_initial_experience``, so the units can start learning before the market. The first evaluation takes
 place when all levels collected their initial experience. So far, only one market can learn.

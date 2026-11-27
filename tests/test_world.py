@@ -7,6 +7,7 @@ from datetime import timedelta
 from unittest.mock import MagicMock
 
 import dateutil.rrule as rr
+import pytest
 
 from assume import World
 from assume.common.forecaster import DemandForecaster, MarketForecaster
@@ -123,3 +124,17 @@ def test_world_market_forecaster():
     assert forecaster._registries is not None
     forecaster.initialize.assert_called_once()
     assert list(forecaster.initialize.call_args.args[1]) == [market_config]
+
+
+@pytest.mark.require_learning
+def test_world_market_strategy_requires_markets_level():
+    world = setup_simple_world()
+    world.add_market_operator("market_operator")
+    market_config = MarketConfig(
+        "EOM",
+        opening_hours=rr.rrule(rr.DAILY, dtstart=world.start, until=world.end),
+        market_products=[MarketProduct(timedelta(days=1), 1, timedelta(days=1))],
+        market_strategy="market_learning",
+    )
+    with pytest.raises(ValueError, match="requires a learning_config"):
+        world.add_market("market_operator", market_config)

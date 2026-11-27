@@ -17,6 +17,7 @@ Upcoming Release
   - **Learning on several levels**: Units and a market can learn at the same time, each level with its own learning config, buffer and algorithm, configured in ``units_config`` and in the market config. See :ref:`learning_levels`.
   - **Reject orders outside of the price limits**: The new market config option ``out_of_bounds_orders: reject`` rejects supply orders with prices outside of the bid price limits and caps the clearing price at the maximum bid price, instead of setting their price to the limit (``clip``, default). So far supported by ``pay_as_clear``.
   - **Market forecaster**: A market can own a ``MarketForecaster`` with market price and residual load forecasts (``market_role.forecaster``), passed to ``World.add_market`` and initialized like the operator forecasters.
+  - **Market learning the price cap**: With ``market_strategy: market_learning`` and a ``learning_config`` in its market config, a market learns its maximum bid price per episode, rewarded by the social welfare. See :ref:`learning_levels`.
 
 
 **Improvements:**

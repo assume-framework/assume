@@ -31,6 +31,9 @@ class TorchLearningStrategy(LearningStrategy):
     A strategy to enable machine learning with pytorch.
     """
 
+    # mean of the noise which is used as action during the initial exploration
+    initial_exploration_mean: float = 0.0
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
 
@@ -269,7 +272,7 @@ class TorchLearningStrategy(LearningStrategy):
             if self.collect_initial_experience_mode:
                 # define current action as solely noise
                 noise = th.normal(
-                    mean=0.0,
+                    mean=self.initial_exploration_mean,
                     std=self.exploration_noise_std,
                     size=(self.act_dim,),
                     dtype=self.float_type,

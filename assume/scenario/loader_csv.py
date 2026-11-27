@@ -26,6 +26,7 @@ from assume.common.forecaster import (
     DsmUnitForecaster,
     ExchangeForecaster,
     HydrogenForecaster,
+    MarketForecaster,
     PowerplantForecaster,
     SteamgenerationForecaster,
     SteelplantForecaster,
@@ -418,6 +419,7 @@ def make_market_config(
         additional_fields=market_params.get("additional_fields", []),
         supports_get_unmatched=market_params.get("supports_get_unmatched", False),
         param_dict=market_params.get("param_dict", {}),
+        market_strategy=market_params.get("market_strategy"),
     )
 
     return market_config
@@ -1148,9 +1150,19 @@ def setup_world(
         if operator_id not in world.market_operators:
             world.add_market_operator(id=operator_id)
 
+        # a market strategy observes the forecasts of the market
+        market_forecaster = (
+            MarketForecaster(
+                index=units_operator_forecast_data["shared_unit_index"],
+                forecast_algorithms=units_operator_forecast_data["forecast_algorithms"],
+            )
+            if market_config.market_strategy
+            else None
+        )
         world.add_market(
             market_operator_id=operator_id,
             market_config=market_config,
+            forecaster=market_forecaster,
         )
 
     # create list of units from dataframes before adding actual operators

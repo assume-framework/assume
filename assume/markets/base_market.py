@@ -111,6 +111,8 @@ class MarketRole(MarketMechanism, Role):
         self.open_auctions = set()
         # forecasts of the market, set by the world if the market needs them
         self.forecaster: MarketForecaster | None = None
+        # strategy which adjusts the market config, set by the world for a market_strategy
+        self.learning_strategy = None
         self.all_orders = []
         self.results = []
         if marketconfig.price_tick:
@@ -222,6 +224,10 @@ class MarketRole(MarketMechanism, Role):
             )
 
     def on_ready(self):
+        # the market strategy sets the market config of this simulation run
+        if self.learning_strategy is not None:
+            self.learning_strategy.adjust_market_config()
+
         current = timestamp2datetime(self.context.current_timestamp)
         next_opening = self.marketconfig.opening_hours.after(current, inc=True)
         opening_ts = datetime2timestamp(next_opening)
@@ -766,6 +772,12 @@ class MarketRole(MarketMechanism, Role):
 
         if flows is not None and len(flows) > 0:
             await self.store_flows(flows)
+
+        if self.learning_strategy is not None:
+            self.learning_strategy.calculate_reward(
+                orderbook=accepted_orderbook + rejected_orderbook,
+                market_meta=market_meta,
+            )
 
         return accepted_orderbook, market_meta
 

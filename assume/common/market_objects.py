@@ -123,6 +123,7 @@ class MarketConfig:
         supports_get_unmatched (bool): whether the market supports get unmatched
         eligible_obligations_lambda (eligible_lambda): lambda function which determines if an agent is eligible to trade this product
         param_dict (dict): dict which can have additional params for the used clearing_mechanism
+        market_strategy (str | None): name of a learning strategy which adjusts the market config, e.g. the price cap
         addr (str): the address of the market
         aid (str): automatic id of the market
     """
@@ -146,6 +147,7 @@ class MarketConfig:
     supports_get_unmatched: bool = False
     eligible_obligations_lambda: eligible_lambda = lambda x: True
     param_dict: dict = field(default_factory=dict)
+    market_strategy: str | None = None
     addr: AgentAddress | None = None
 
     def __hash__(self):

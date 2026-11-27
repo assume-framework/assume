@@ -745,10 +745,50 @@ class World:
         market_role.forecaster = forecaster
         if forecaster is not None:
             self.market_forecasters[market_config.market_id] = forecaster
+        if market_config.market_strategy:
+            market_role.learning_strategy = self._create_market_strategy(
+                market_config, market_role
+            )
 
         market_operator.add_role(market_role)
         market_operator.markets.append(market_config)
         self.markets[f"{market_config.market_id}"] = market_config
+
+    def _create_market_strategy(
+        self, market_config: MarketConfig, market_role: MarketRole
+    ) -> LearningStrategy:
+        """
+        Create the learning strategy which adjusts the config of a market.
+
+        The strategy learns on the learning level "markets".
+
+        Args:
+            market_config (MarketConfig): The config of the market with a market_strategy.
+            market_role (MarketRole): The market role of the market.
+
+        Returns:
+            LearningStrategy: The market strategy.
+        """
+        strategy_name = market_config.market_strategy
+        strategy_class = self.bidding_strategies.get(strategy_name)
+        if strategy_class is None:
+            raise ValueError(
+                f"Market strategy '{strategy_name}' of market '{market_config.market_id}' not registered. "
+                f"Available strategies: {list(self.bidding_strategies.keys())}"
+            )
+        if not issubclass(strategy_class, LearningStrategy):
+            raise ValueError(
+                f"Market strategy '{strategy_name}' must be a LearningStrategy."
+            )
+        if not self.learning_config or "markets" not in self.learning_config:
+            raise ValueError(
+                f"Market strategy '{strategy_name}' of market '{market_config.market_id}' requires a learning_config in its market config."
+            )
+        return strategy_class(
+            unit_id=market_config.market_id,
+            market_role=market_role,
+            learning_role=self.learning_role.get_level_view("markets"),
+        )
 
     def _validate_setup(self):
         """Validate the consistency of the world configuration and fail early."""
