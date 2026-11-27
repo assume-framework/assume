@@ -15,6 +15,7 @@ try:
     from assume.strategies.learning_strategies import (
         EnergyLearningSingleBidStrategy,
         EnergyLearningStrategy,
+        EnergyLearningTwoLevelStrategy,
     )
 
 except ImportError:
@@ -73,6 +74,7 @@ def power_plant() -> PowerPlant:
         (EnergyLearningStrategy, 38, 2, 2, "mlp", 2, [200, 800]),
         (EnergyLearningStrategy, 38, 2, 2, "lstm", 2, [200, 800]),
         (EnergyLearningSingleBidStrategy, 74, 1, 2, "mlp", 1, [1000]),
+        (EnergyLearningTwoLevelStrategy, 6, 1, 3, "mlp", 1, [1000]),
     ],
 )
 def test_learning_strategies_parametrized(
@@ -159,3 +161,29 @@ def test_learning_strategies_parametrized(
     assert reward == 0.1
     assert profit == 10000.0
     assert regret == 0.0
+
+
+@pytest.mark.require_learning
+def test_two_level_strategy_observes_price_cap(mock_market_config, power_plant):
+    start_time = datetime(2023, 7, 1)
+    config = {
+        "unit_id": power_plant.id,
+        "learning_config": LearningConfig(
+            algorithm="matd3", learning_mode=True, max_bid_price=100
+        ),
+    }
+    learning_role = LearningRole(config["learning_config"], start, end).get_level_view(
+        DEFAULT_LEARNING_LEVEL
+    )
+    strategy = EnergyLearningTwoLevelStrategy(learning_role=learning_role, **config)
+
+    mock_market_config.maximum_bid_price = 80
+    strategy.calculate_bids(
+        power_plant,
+        mock_market_config,
+        product_tuples=[(start_time, start_time + pd.Timedelta(hours=1), None)],
+    )
+
+    observation = learning_role.all_obs[start_time][power_plant.id][0]
+    # the first unique observation is the price cap, scaled by max_bid_price
+    assert observation[-3].item() == pytest.approx(0.8)

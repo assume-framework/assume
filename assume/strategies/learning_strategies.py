@@ -792,6 +792,60 @@ class EnergyLearningSingleBidStrategy(EnergyLearningStrategy, MinMaxStrategy):
         return bids
 
 
+class EnergyLearningTwoLevelStrategy(EnergyLearningSingleBidStrategy):
+    """
+    Single-bid learning strategy for power plants on a market which learns its price cap.
+
+    In addition to the observations of the `EnergyLearningSingleBidStrategy`, it observes the
+    current maximum bid price of the market, scaled by ``max_bid_price``, so that the cap set
+    by the market learner is part of the state and not an unobserved change of the environment.
+
+    Attributes
+    ----------
+    Inherits all attributes from EnergyLearningSingleBidStrategy, with the exception of:
+    - foresight : int
+        Set to 1.
+    - unique_obs_dim : int
+        Increased to 3 by the maximum bid price of the market.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(
+            *args,
+            foresight=kwargs.pop("foresight", 1),
+            unique_obs_dim=kwargs.pop("unique_obs_dim", 3),
+            **kwargs,
+        )
+        # maximum bid price of the market, updated with each bid
+        self.market_maximum_bid_price = self.max_bid_price
+
+    def calculate_bids(
+        self,
+        unit: SupportsMinMax,
+        market_config: MarketConfig,
+        product_tuples: list[Product],
+        **kwargs,
+    ) -> Orderbook:
+        self.market_maximum_bid_price = market_config.maximum_bid_price
+        return super().calculate_bids(unit, market_config, product_tuples, **kwargs)
+
+    def get_individual_observations(
+        self, unit: SupportsMinMax, start: datetime, end: datetime
+    ):
+        """
+        Retrieves the unit-specific observations and the scaled maximum bid price of the market.
+
+        Returns
+        -------
+        individual_observations : np.ndarray
+            The scaled maximum bid price of the market, followed by the observations of the unit.
+        """
+        return np.append(
+            self.market_maximum_bid_price / self.max_bid_price,
+            super().get_individual_observations(unit, start, end),
+        )
+
+
 class StorageEnergyLearningStrategy(TorchLearningStrategy, MinMaxChargeStrategy):
     """
     Reinforcement Learning Strategy for a storage unit that enables the agent to learn

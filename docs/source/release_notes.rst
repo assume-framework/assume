@@ -18,6 +18,7 @@ Upcoming Release
   - **Reject orders outside of the price limits**: The new market config option ``out_of_bounds_orders: reject`` rejects supply orders with prices outside of the bid price limits and caps the clearing price at the maximum bid price, instead of setting their price to the limit (``clip``, default). So far supported by ``pay_as_clear``.
   - **Market forecaster**: A market can own a ``MarketForecaster`` with market price and residual load forecasts (``market_role.forecaster``), passed to ``World.add_market`` and initialized like the operator forecasters.
   - **Market learning the price cap**: With ``market_strategy: market_learning`` and a ``learning_config`` in its market config, a market learns its maximum bid price per episode, rewarded by the social welfare. See :ref:`learning_levels`.
+  - **Power plant learning strategy for a learned price cap**: ``powerplant_energy_learning_two_level`` bids like ``powerplant_energy_learning_single_bid`` and also observes the maximum bid price of the market.
 
 
 **Improvements:**

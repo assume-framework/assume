@@ -99,6 +99,7 @@ try:
     from assume.strategies.learning_strategies import (
         EnergyLearningStrategy,
         EnergyLearningSingleBidStrategy,
+        EnergyLearningTwoLevelStrategy,
         StorageEnergyLearningStrategy,
         RenewableEnergyLearningSingleBidStrategy,
     )
@@ -113,6 +114,9 @@ try:
     bidding_strategies["powerplant_energy_learning"] = EnergyLearningStrategy
     bidding_strategies["powerplant_energy_learning_single_bid"] = (
         EnergyLearningSingleBidStrategy
+    )
+    bidding_strategies["powerplant_energy_learning_two_level"] = (
+        EnergyLearningTwoLevelStrategy
     )
     bidding_strategies["storage_energy_learning"] = StorageEnergyLearningStrategy
     bidding_strategies["renewable_energy_learning_single_bid"] = (
