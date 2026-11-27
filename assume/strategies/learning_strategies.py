@@ -669,10 +669,8 @@ class EnergyLearningStrategy(TorchLearningStrategy, MinMaxStrategy):
         # If opportunity cost is negative, no income was lost, so we set it to zero.
         opportunity_cost = max(opportunity_cost, 0)
 
-        # Dynamic regret scaling:
-        # - If accepted volume is positive, apply lower regret (0.1) to avoid punishment for being on the edge of the merit order.
-        # - If no dispatch happens, apply higher regret (0.5) to discourage idle behavior, if it could have been profitable.
-        regret_scale = 0.1 if accepted_volume_total > unit.min_power else 0.5
+        # the full opportunity cost is penalised as regret
+        regret_scale = 1
 
         # --------------------
         # 4.1 Calculate Reward

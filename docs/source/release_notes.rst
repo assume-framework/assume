@@ -30,6 +30,7 @@ Upcoming Release
 
 **Other Changes:**
   - **Renamed** ``Learning`` **to** ``LearningRole``: Import it with ``from assume.reinforcement_learning import LearningRole``.
+  - **Regret in the power plant learning reward**: ``EnergyLearningStrategy`` and the strategies based on it penalise the full opportunity cost as regret, instead of 10 % (dispatched) or 50 % (not dispatched). This changes the results of trainings with these strategies.
   - **Learning data per level**: ``rl_params`` and ``rl_grad_params`` have a new column ``level``, TensorBoard logs each level in ``tensorboard/<simulation_id>/<level>``, and ``LearningRole.rl_strats``, ``buffer`` and ``rl_algorithm`` are dicts per level. Strategies and algorithms get a ``LevelView`` of their level, which works like the single-level learning role before.
 
 **Documentation:**
