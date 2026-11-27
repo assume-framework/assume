@@ -94,9 +94,18 @@ class MarketRole(MarketMechanism, Role):
     marketconfig: MarketConfig
     registered_agents: dict[AgentAddress, dict]
     required_fields: list[str] = []
+    # whether the clearing rejects orders with prices out of the bounds (out_of_bounds_orders: reject)
+    supports_rejecting_out_of_bounds_orders: bool = False
 
     def __init__(self, marketconfig: MarketConfig):
         super().__init__(marketconfig)
+        if (
+            marketconfig.out_of_bounds_orders == "reject"
+            and not self.supports_rejecting_out_of_bounds_orders
+        ):
+            raise ValueError(
+                f"Market '{marketconfig.market_id}': the market mechanism '{marketconfig.market_mechanism}' does not support out_of_bounds_orders: reject."
+            )
         self.registered_agents = {}
         self.open_auctions = set()
         self.all_orders = []
@@ -310,6 +319,30 @@ class MarketRole(MarketMechanism, Role):
 
         return all([requirement(unit_info) for unit_info in content["information"]])
 
+    def get_price_limits(self) -> tuple[float, float]:
+        """
+        Get the minimum and maximum bid price, in price ticks if price_tick is set.
+
+        Returns:
+            tuple[float, float]: The minimum and maximum bid price.
+
+        Raises:
+            ValueError: If max_price or min_price are unset when price_tick is set.
+        """
+        max_price = self.marketconfig.maximum_bid_price
+        min_price = self.marketconfig.minimum_bid_price
+        if self.marketconfig.price_tick:
+            market_id = self.marketconfig.market_id
+            if max_price is None:
+                raise ValueError(f"max_price is unset for market '{market_id}'.")
+            if min_price is None:
+                raise ValueError(f"min_price is unset for market '{market_id}'.")
+
+            # Convert prices to units based on price_tick
+            max_price = math.floor(max_price / self.marketconfig.price_tick)
+            min_price = math.ceil(min_price / self.marketconfig.price_tick)
+        return min_price, max_price
+
     def validate_orderbook(
         self, orderbook: Orderbook, agent_addr: AgentAddress
     ) -> None:
@@ -327,24 +360,14 @@ class MarketRole(MarketMechanism, Role):
             KeyError: If a required field is missing in an order.
             TypeError: If order['price'] or order['volume'] is not an integer when required.
         """
-        max_price = self.marketconfig.maximum_bid_price
-        min_price = self.marketconfig.minimum_bid_price
         max_volume = self.marketconfig.maximum_bid_volume
 
         market_id = self.marketconfig.market_id  # Get the market ID for error messages
 
-        # Validate and adjust max_price, min_price, and max_volume if price_tick is set
-        if self.marketconfig.price_tick:
-            if max_price is None:
-                raise ValueError(f"max_price is unset for market '{market_id}'.")
-            if min_price is None:
-                raise ValueError(f"min_price is unset for market '{market_id}'.")
-            if max_volume is None:
-                raise ValueError(f"max_volume is unset for market '{market_id}'.")
-
-            # Convert prices to units based on price_tick
-            max_price = math.floor(max_price / self.marketconfig.price_tick)
-            min_price = math.ceil(min_price / self.marketconfig.price_tick)
+        # Validate max_volume if price_tick is set
+        if self.marketconfig.price_tick and max_volume is None:
+            raise ValueError(f"max_volume is unset for market '{market_id}'.")
+        min_price, max_price = self.get_price_limits()
 
         # Validate and adjust max_volume if volume_tick is set
         if self.marketconfig.volume_tick:
@@ -369,14 +392,16 @@ class MarketRole(MarketMechanism, Role):
 
         # Process separated orders
         sep_orders = separate_orders(orderbook.copy())
+        clip_prices = self.marketconfig.out_of_bounds_orders == "clip"
         for order in sep_orders:
-            # Adjust order price if it exceeds max_price or is below min_price
-            if order["price"] > max_price:
+            # Adjust order price if it exceeds max_price or is below min_price,
+            # with out_of_bounds_orders: reject the clearing rejects these orders instead
+            if clip_prices and order["price"] > max_price:
                 logger.warning(
                     f"Order price {order['price']} exceeds maximum price {max_price} in market '{market_id}'. Setting to max_price."
                 )
                 order["price"] = max_price
-            elif order["price"] < min_price:
+            elif clip_prices and order["price"] < min_price:
                 logger.warning(
                     f"Order price {order['price']} is below minimum price {min_price} in market '{market_id}'. Setting to min_price."
                 )

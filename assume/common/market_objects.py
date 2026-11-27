@@ -112,6 +112,8 @@ class MarketConfig:
         maximum_bid_volume (float | None): the maximum valid bid volume of the market
         maximum_bid_price (float | None): the maximum bid price of the market
         minimum_bid_price (float): the minimum bid price of the market
+        out_of_bounds_orders (str): how orders with prices outside of the minimum and maximum bid price are treated,
+            "clip" sets their price to the limit, "reject" rejects supply orders in the clearing
         maximum_gradient (float | None): max allowed change between bids
         additional_fields (list[str]): additional fields of the market
         volume_unit (str): the volume unit of the market (e.g. MW)
@@ -134,6 +136,7 @@ class MarketConfig:
     maximum_bid_volume: float | None = 2000.0
     maximum_bid_price: float | None = 3000.0
     minimum_bid_price: float = -500.0
+    out_of_bounds_orders: str = "clip"
     maximum_gradient: float | None = None
     additional_fields: list[str] = field(default_factory=list)
     volume_unit: str = "MW"
@@ -158,6 +161,11 @@ class MarketConfig:
         """
         Post-initialization checks for checks on failing initializations.
         """
+
+        if self.out_of_bounds_orders not in ("clip", "reject"):
+            raise ValueError(
+                f"out_of_bounds_orders of market '{self.market_id}' must be 'clip' or 'reject', not '{self.out_of_bounds_orders}'."
+            )
 
         if "" in self.additional_fields:
             warn(

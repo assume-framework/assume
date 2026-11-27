@@ -20,6 +20,7 @@ A full list of configurations and explanation of the :meth:`assume.common.market
   market mechanism              name of method used for clearing
   maximum_bid_price             max allowed bidding price
   minimum_bid_price             min allowed bidding price
+  out_of_bounds_orders          clip or reject orders with prices out of the limits
   maximum_bid_volume            the largest valid volume for a single bid
   additional_fields             list of additional fields to base bid
   volume_tick                   step increments of volume
@@ -38,8 +39,10 @@ Here, a description of all options and the usage is given.
 The `opening_hours` is a recurrence rule which defines when the market is open.
 The `opening_duration` is a timedelta which defines how long the market is open. This can be used to leave time for negotiation in the agents.
 The `market_mechanism` is the name of the clearing method used for this market, and is mapped to the actual clearing_function in the initialization.
-The `minimum_bid_price`, `maximum_bid_price` and `maximum_bid_volume` are constraints for bids. All Bids of the sent orderbook are rejected and not considered for clearing if one or more are not in these bounds.
-An agent receives a "Rejected" message if this is the case.
+The `minimum_bid_price`, `maximum_bid_price` and `maximum_bid_volume` are constraints for bids. Volumes above the maximum are reduced to it.
+With `out_of_bounds_orders: clip` (default), prices outside of the limits are set to the limit.
+With `out_of_bounds_orders: reject`, supply orders with prices outside of the limits are rejected in the clearing and the clearing price is capped at the maximum bid price.
+Demand orders are kept, so demand that is not served because of the rejected supply sets the price up to the cap. So far, only `pay_as_clear` supports `reject`.
 The `additional_fields` is a list of additional fields which are used to base the bid on.
 The `price_tick` and `volume_tick` is the step increment of volume, which ensures that only integers are used for calculation.
 The `price_unit` and `volume_unit` are strings for visualization of price.

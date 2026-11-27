@@ -409,6 +409,7 @@ def make_market_config(
         maximum_bid_volume=market_params.get("maximum_bid_volume", 1e6),
         maximum_bid_price=market_params.get("maximum_bid_price", 3000),
         minimum_bid_price=market_params.get("minimum_bid_price", -3000),
+        out_of_bounds_orders=market_params.get("out_of_bounds_orders", "clip"),
         maximum_gradient=market_params.get("max_gradient"),
         volume_unit=market_params.get("volume_unit", "MW"),
         volume_tick=market_params.get("volume_tick"),

@@ -192,6 +192,30 @@ async def test_market_max(market_role: MarketRole):
     assert market_role.all_orders[3]["volume"] == 9090
 
 
+async def test_market_keeps_out_of_bounds_price_to_reject(market_role: MarketRole):
+    meta = {
+        "sender_addr": market_role.context.addr,
+        "sender_id": market_role.context.aid,
+    }
+    market_role.marketconfig.maximum_bid_price = 1000
+    market_role.marketconfig.out_of_bounds_orders = "reject"
+    market_role.open_auctions |= {(start, end, None)}
+
+    orderbook = [
+        {
+            "start_time": start,
+            "end_time": end,
+            "volume": 100,
+            "price": 1001,
+            "agent_addr": "gen1",
+            "only_hours": None,
+        }
+    ]
+    market_role.handle_orderbook(content={"orderbook": orderbook}, meta=meta)
+    # the price is kept, so that the clearing can reject the order
+    assert market_role.all_orders[0]["price"] == 1001
+
+
 async def test_market_for_BB(market_role: MarketRole):
     meta = {
         "sender_addr": market_role.context.addr,

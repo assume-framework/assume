@@ -187,6 +187,8 @@ def _match_sorted_bids(
 
 
 class PayAsClearRole(MarketRole):
+    supports_rejecting_out_of_bounds_orders = True
+
     def __init__(self, marketconfig: MarketConfig):
         super().__init__(marketconfig)
 
@@ -199,6 +201,9 @@ class PayAsClearRole(MarketRole):
         more than that, e.g. during supply scarcity, this demand order sets the price.
         The clearing price is the same for all accepted orders. See :func:`clear_merit_order` for the clearing itself.
 
+        With ``out_of_bounds_orders: reject``, supply orders with prices outside of the bid price limits are rejected
+        and the clearing price is capped at the maximum bid price.
+
         Args:
             orderbook (Orderbook): the orders to be cleared as an orderbook
             market_products (list[MarketProduct]): the list of products which are cleared in this clearing
@@ -207,6 +212,8 @@ class PayAsClearRole(MarketRole):
             tuple: accepted orderbook, rejected orderbook and clearing meta data
         """
         market_getter = itemgetter("start_time", "end_time", "only_hours")
+        reject_out_of_bounds = self.marketconfig.out_of_bounds_orders == "reject"
+        min_price, max_price = self.get_price_limits()
         accepted_orders: Orderbook = []
         rejected_orders: Orderbook = []
         meta = []
@@ -222,6 +229,9 @@ class PayAsClearRole(MarketRole):
             volumes = np.array([x["volume"] for x in product_orders], dtype=float)
             supply, demand = volumes > 0, volumes < 0
             # volume 0 is ignored/invalid
+            if reject_out_of_bounds:
+                # demand orders are kept, so that unserved demand sets the price up to the cap
+                supply &= (prices >= min_price) & (prices <= max_price)
 
             # price ties are broken randomly, np.random is seeded by set_random_seed
             clear_price, supply_accepted, demand_accepted, _ = clear_merit_order(
@@ -231,6 +241,8 @@ class PayAsClearRole(MarketRole):
                 demand_volume=-volumes[demand],
                 rng=np.random,
             )
+            if reject_out_of_bounds:
+                clear_price = min(clear_price, max_price)
             accepted_volumes = np.zeros(len(product_orders))
             accepted_volumes[supply] = supply_accepted
             # demand volumes are negative

@@ -390,3 +390,35 @@ def test_orders_for_unwanted_products_are_rejected(role):
     assert len(accepted) == 2
     assert rejected == [unwanted_order]
     assert len(meta) == 1
+
+
+def test_market_pay_as_clear_rejects_out_of_bounds_orders():
+    config = copy.copy(simple_dayahead_auction_config)
+    config.maximum_bid_price = 80
+    config.out_of_bounds_orders = "reject"
+    next_opening = config.opening_hours.after(datetime(2005, 6, 1))
+    products = get_available_products(config.market_products, next_opening)
+
+    # demand of 400 MW, the supply above the price cap of 80 is rejected
+    orderbook = extend_orderbook(products, -400, 3000)
+    orderbook = extend_orderbook(products, 300, 100, orderbook)
+    orderbook = extend_orderbook(products, 200, 50, orderbook)
+
+    mr = PayAsClearRole(config)
+    accepted, rejected, meta, flows = mr.clear(orderbook, products)
+
+    assert [order["price"] for order in rejected] == [100]
+    assert rejected[0]["accepted_volume"] == 0
+    # the unserved demand sets the price, capped at the maximum bid price
+    assert meta[0]["supply_volume"] == 200
+    assert meta[0]["price"] == 80
+
+
+def test_reject_out_of_bounds_orders_not_supported():
+    config = copy.copy(simple_dayahead_auction_config)
+    config.out_of_bounds_orders = "reject"
+    with pytest.raises(ValueError, match="does not support out_of_bounds_orders"):
+        PayAsBidRole(config)
+
+    with pytest.raises(ValueError, match="must be 'clip' or 'reject'"):
+        MarketConfig(out_of_bounds_orders="drop")
