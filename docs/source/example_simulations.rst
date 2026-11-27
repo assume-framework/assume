@@ -71,6 +71,9 @@ Overview of Example Simulations
    * - small_learning_3†
      - example_02c
      - 16 power plants, 10 with learning bidding strategy. Case 3 in [1]_
+   * - small_learning_two_level
+     - example_02a
+     - 7 power plants, 1 with learning bidding strategy, and a market which learns its price cap. See :ref:`learning_levels`.
    * - large_2019_eom
      - example_03
      - Full-year German power market simulation (EOM only). [2]_

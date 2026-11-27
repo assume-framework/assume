@@ -91,6 +91,8 @@ available_examples = {
     # DRL cases with lstm instead of mlp as actor neural network architecture
     "small_learning_1_lstm": {"scenario": "example_02a", "study_case": "base_lstm"},
     "small_learning_2_lstm": {"scenario": "example_02b", "study_case": "base_lstm"},
+    # DRL case with a market learning its price cap and a learning power plant
+    "small_learning_two_level": {"scenario": "example_02a", "study_case": "two_level"},
     # Further DRL example simulation showcasing learning features
     "small_learning_with_storage": {"scenario": "example_02e", "study_case": "base"},
     "small_learning_with_renewables": {"scenario": "example_02d", "study_case": "base"},
