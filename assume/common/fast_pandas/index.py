@@ -259,9 +259,14 @@ class FastIndex:
         Raises:
             TypeError: If a bound is neither a datetime nor None.
         """
-        start_idx = 0 if start is None else max(0, self.get_idx_from_date(start))
+        if step is not None and step < 0 and not (start is None and stop is None):
+            raise ValueError(
+                "Datetime slices only support a negative step without bounds."
+            )
+        # missing bounds stay None, so numpy picks the right end for negative steps
+        start_idx = None if start is None else max(0, self.get_idx_from_date(start))
         stop_idx = (
-            self._count
+            None
             if stop is None
             else max(0, self.get_idx_from_date(stop, round_up=False) + 1)
         )

@@ -17,10 +17,14 @@ Upcoming Release
   - **Combining learning strategies** (#900, #901): Documented that all learning strategies of a simulation need the same foresight, action and observation dimensions, listed the dimensions of the built-in learning strategies, and documented that all learning units are assigned to ``Operator-RL``, so ``portfolio_learning`` cannot be combined with unit-level learning strategies yet.
   - **Learning config** (#672): Fixed the documented default of ``replay_buffer_size`` (50000), explained the difference between ``exploration_noise_std`` and ``noise_sigma``, and added typical ranges for ``learning_rate``, ``gamma`` and ``tau``.
   - **Runtime and memory of learning** (#886): Added rough runtime and memory figures for trainings with different numbers of learning agents on CPU and GPU.
-  - **FastSeries changes** (#958): Slicing in FastSeries now only supports detetime, for integer slicing use .iloc instead
+
+**Improvements:**
+  - **Faster** ``FastSeries`` **and** ``FastIndex`` (#958): Date lookups and datetime slices are cached on the index, and single datetimes are checked first in ``[]``, ``.loc`` and ``.at``, which makes these accesses about 5x faster. A two-week run of ``example_03`` takes about a quarter less time.
+  - **Breaking:** ``FastSeries[]`` **slices only take datetimes** (#958): Integer slices like ``s[2:4]`` now raise a ``TypeError``, use ``s.iloc[2:4]`` for positional slicing instead. ``.loc`` and ``.at`` now return the series itself and ``.iat`` returns ``.iloc``, so ``FastSeriesLocIndexer``, ``FastSeriesAtIndexer`` and ``FastSeriesIatIndexer`` are no longer exported from ``assume.common.fast_pandas``.
 
 **Bug Fixes:**
   - **Compare Scenarios dashboard: bid difference panels** (#787): "Accepted Bid Prices Difference" and "Accepted Bid Volume Difference" compared the selected simulation with itself and always showed 0. They now compare ``simulation`` with ``simulation_comp``.
+  - **Positional indexing in** ``FastSeries`` (#958): ``.iloc`` now follows numpy and pandas semantics. ``s.iloc[:0] = x`` overwrote the whole series and now changes nothing, ``s.iloc[::-1]`` and ``s[::-1]`` returned an empty array and now return the series reversed, ``s.iloc[-1]`` raised an ``IndexError`` and now returns the last value, and numpy integers such as ``np.int64(2)`` are accepted as positions. Datetime slices with a negative step, which returned wrong values, now raise a ``ValueError``.
 
 0.7.0 - (11th November 2026)
 =========================

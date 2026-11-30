@@ -131,11 +131,11 @@ class FastSeries:
         Label-based indexing property.
 
         Returns the series itself, since label-based access is what ``[]`` already does
-        and skipping a forwarding indexer saves a call on this hot path.
+        and skipping a forwarding indexer saves a call on this hot path. Kept so code
+        written for pandas (``s.loc[...]``) works unchanged.
 
         Returns:
             FastSeries: The series.
-        TODO: Remove this method since it literally does nothing
         """
         return self
 
@@ -154,9 +154,11 @@ class FastSeries:
         """
         Label-based single-item access property.
 
+        Returns the series itself, like ``loc``. Unlike pandas, slices and lists are not
+        rejected. Kept so code written for pandas (``s.at[...]``) works unchanged.
+
         Returns:
             FastSeries: The series.
-        TODO: Remove this method since it literally does nothing
         """
         return self
 
@@ -165,9 +167,11 @@ class FastSeries:
         """
         Integer-based single-item access property.
 
+        Returns the ``iloc`` indexer. Unlike pandas, slices are not rejected.
+        Kept so code written for pandas (``s.iat[...]``) works unchanged.
+
         Returns:
             FastSeriesILocIndexer: Indexer for integer-based access.
-        TODO: Remove this method since it literally does nothing
         """
         return self.iloc
 
