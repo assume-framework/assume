@@ -11,6 +11,9 @@ import numpy as np
 if TYPE_CHECKING:
     from assume.common.fast_pandas.series import FastSeries
 
+# a tuple, not a `|` union: a union inside isinstance is rebuilt on every call
+_POSITION = (int, np.integer, slice)
+
 
 class FastSeriesILocIndexer:
     def __init__(self, series: FastSeries):
@@ -18,89 +21,37 @@ class FastSeriesILocIndexer:
 
     def __getitem__(self, item: int | slice) -> float | np.ndarray:
         """
-        Retrieve item(s) using integer-based indexing.
-
-        Parameters:
-            item (int | slice): The integer index or slice.
-
-        Returns:
-            float | np.ndarray: The retrieved value(s).
+        Retrieve item(s) using integer-based indexing, with numpy (and pandas) semantics:
+        negative positions count from the end, slice bounds are clipped and steps may be negative.
 
         Raises:
-            IndexError: If the index is out of bounds.
+            IndexError: If an integer position is out of bounds.
             TypeError: If the index type is unsupported.
         """
-        if isinstance(item, int):
-            if item < 0 or item >= len(self._series):
-                raise IndexError(
-                    f"Index {item} is out of bounds for series of length {len(self._series)}"
-                )
-            return self._series._data[item]
-
-        elif isinstance(item, slice):
-            start = item.start or 0
-            stop = item.stop or len(self._series)
-            step = item.step or 1
-
-            if start < 0:
-                start += len(self._series)
-            if stop < 0:
-                stop += len(self._series)
-
-            start = max(0, start)
-            stop = min(len(self._series), stop)
-
-            return self._series._data[start:stop:step]
-
-        else:
+        if not isinstance(item, _POSITION):
             raise TypeError(
                 f"Unsupported index type for iloc: {type(item)}. Must be int or slice."
             )
+        return self._series._data[item]
 
     def __setitem__(self, item: int | slice, value: float | np.ndarray):
         """
-        Assign value(s) using integer-based indexing.
-
-        Parameters:
-            item (int | slice): The integer index or slice.
-            value (float | np.ndarray): The value(s) to assign.
+        Assign value(s) using integer-based indexing, with the same semantics as ``__getitem__``.
 
         Raises:
-            IndexError: If the index is out of bounds.
+            IndexError: If an integer position is out of bounds.
             TypeError: If the index type is unsupported.
             ValueError: If the length of the value does not match the slice length.
         """
-        if isinstance(item, int):
-            if item < 0 or item >= len(self._series):
-                raise IndexError(
-                    f"Index {item} is out of bounds for series of length {len(self._series)}"
-                )
-            self._series._data[item] = value
-
-        elif isinstance(item, slice):
-            start = item.start or 0
-            stop = item.stop or len(self._series)
-            step = item.step or 1
-
-            if start < 0:
-                start += len(self._series)
-            if stop < 0:
-                stop += len(self._series)
-
-            start = max(0, start)
-            stop = min(len(self._series), stop)
-
-            # Assign the values
-            if np.isscalar(value) or len(self._series._data[start:stop:step]) == len(
-                value
-            ):
-                self._series._data[start:stop:step] = value
-            else:
-                raise ValueError(
-                    f"Length of value ({len(value)}) does not match the length of the slice "
-                    f"({len(self._series._data[start:stop:step])})."
-                )
-        else:
+        if not isinstance(item, _POSITION):
             raise TypeError(
                 f"Unsupported index type for iloc: {type(item)}. Must be int or slice."
             )
+        if isinstance(item, slice) and not np.isscalar(value):
+            slice_length = len(self._series._data[item])
+            if len(value) != slice_length:
+                raise ValueError(
+                    f"Length of value ({len(value)}) does not match the length of the slice "
+                    f"({slice_length})."
+                )
+        self._series._data[item] = value
