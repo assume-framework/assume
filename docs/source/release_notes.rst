@@ -20,6 +20,7 @@ Upcoming Release
 
 **Bug Fixes:**
   - **Compare Scenarios dashboard: bid difference panels** (#787): "Accepted Bid Prices Difference" and "Accepted Bid Volume Difference" compared the selected simulation with itself and always showed 0. They now compare ``simulation`` with ``simulation_comp``.
+  - **Consistent handling and to timestep conversion of ramp rates** (#910): The documentation now clarifies that ASSUME expects ramp rates for PowerPlant, Storage and all DSM units in MW/min. The loaders (loader_pypsa.py, loader_oeds.py) convert accordingly.
 
 0.7.0 - (11th November 2026)
 =========================
