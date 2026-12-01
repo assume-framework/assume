@@ -39,6 +39,23 @@ zonal:  K = zones (buses.csv "zone_id" column), no network constraints at
         all (copper plate), one price per zone from the dual of its
         balance constraint. In this example all buses share one zone, so
         zonal clearing yields a single system-wide price.
+
+redispatch (run after the zonal case): the zonal market ignores the line
+limit, so its dispatch can imply a physical flow the grid cannot actually
+carry. The redispatch step takes that zonal generator dispatch as given and
+finds the cheapest up-/down-regulation of generators that restores a
+feasible flow on the real (bus-level) network:
+
+    min   sum_t sum_n c_n * (dq+_{n,t} - dq-_{n,t})
+
+    s.t.  0 <= dq+_{n,t} <= P_n^max_t - q0_{n,t}
+          0 <= dq-_{n,t} <= q0_{n,t} - P_n^min
+          -F_l^max <= f_{l,t} <= F_l^max
+          sum_{n at k} (q0_{n,t}+dq+_{n,t}-dq-_{n,t}) + sum_{i at k} s0_{i,t} - d_{k,t} - flow_out_{k,t} = 0
+
+q0 is the zonal generator dispatch, s0 the zonal storage dispatch (storage is
+held fixed here; only generators are redispatched). This mirrors the
+"Delta q+/- * c+/-" redispatch-cost term of the upper-level problem.
 """
 
 from pathlib import Path
@@ -52,7 +69,7 @@ INPUT_DIR = Path(__file__).parent
 RESULTS_DIR = INPUT_DIR / "results"
 
 
-def load_data(input_dir: Path = INPUT_DIR) -> dict:
+def load_data(input_dir: Path = INPUT_DIR, n_hours: int | None = None) -> dict:
     buses = pd.read_csv(input_dir / "buses.csv", index_col="name")
     lines = pd.read_csv(input_dir / "lines.csv", index_col="line")
     plants = pd.read_csv(input_dir / "powerplant_units.csv", index_col="name")
@@ -68,6 +85,10 @@ def load_data(input_dir: Path = INPUT_DIR) -> dict:
         "price"
     ]
 
+    if n_hours is not None:
+        demand_df = demand_df.iloc[:n_hours]
+        availability_df = availability_df.reindex(demand_df.index)
+
     return {
         "buses": buses,
         "lines": lines,
@@ -78,6 +99,32 @@ def load_data(input_dir: Path = INPUT_DIR) -> dict:
         "availability_df": availability_df,
         "fuel_prices": fuel_prices,
     }
+
+
+def demand_by_area(
+    demand_units: pd.DataFrame, demand_df: pd.DataFrame, bus_to_area: dict
+) -> dict:
+    demand = {
+        (k, t): 0.0 for k in sorted(set(bus_to_area.values())) for t in demand_df.index
+    }
+    for d, row in demand_units.iterrows():
+        k = bus_to_area[row["node"]]
+        for t in demand_df.index:
+            demand[k, t] += demand_df.at[t, d]
+    return demand
+
+
+def generator_capacity(
+    plants: pd.DataFrame, availability_df: pd.DataFrame, time_steps: list
+) -> dict:
+    cap = {}
+    for n in plants.index:
+        for t in time_steps:
+            c = plants.at[n, "max_power"]
+            if n in availability_df.columns:
+                c = c * availability_df.at[t, n]
+            cap[n, t] = c
+    return cap
 
 
 def generator_marginal_cost(plants: pd.DataFrame, fuel_prices: pd.Series) -> pd.Series:
@@ -115,7 +162,6 @@ def build_model(data: dict, representation: str) -> pyo.ConcreteModel:
 
     gen_area = {n: bus_to_area[row["node"]] for n, row in plants.iterrows()}
     sto_area = {i: bus_to_area[row["node"]] for i, row in storages.iterrows()}
-    dem_area = {d: bus_to_area[row["node"]] for d, row in demand_units.iterrows()}
 
     m = pyo.ConcreteModel(name=f"lower_level_{representation}")
 
@@ -127,21 +173,16 @@ def build_model(data: dict, representation: str) -> pyo.ConcreteModel:
     mc = generator_marginal_cost(plants, fuel_prices)
     m.c = pyo.Param(m.N, initialize=mc.to_dict())
 
-    def p_max_init(m, n, t):
-        cap = plants.at[n, "max_power"]
-        if n in availability_df.columns:
-            cap = cap * availability_df.at[t, n]
-        return cap
-
-    m.p_max = pyo.Param(m.N, m.T, initialize=p_max_init)
+    m.p_max = pyo.Param(
+        m.N,
+        m.T,
+        initialize=generator_capacity(plants, availability_df, list(demand_df.index)),
+    )
     m.p_min = pyo.Param(m.N, initialize=plants["min_power"].to_dict())
 
-    demand_at_area_time = {(k, t): 0.0 for k in m.K for t in m.T}
-    for d, row in demand_units.iterrows():
-        k = dem_area[d]
-        for t in m.T:
-            demand_at_area_time[k, t] += demand_df.at[t, d]
-    m.d = pyo.Param(m.K, m.T, initialize=demand_at_area_time)
+    m.d = pyo.Param(
+        m.K, m.T, initialize=demand_by_area(demand_units, demand_df, bus_to_area)
+    )
 
     m.P_ch_max = pyo.Param(m.I, initialize=storages["max_power_charge"].to_dict())
     m.P_dis_max = pyo.Param(m.I, initialize=storages["max_power_discharge"].to_dict())
@@ -245,6 +286,138 @@ def build_model(data: dict, representation: str) -> pyo.ConcreteModel:
     return m
 
 
+def build_redispatch_model(data: dict, zonal: dict) -> pyo.ConcreteModel:
+    """Cheapest up-/down-regulation of generators that makes the zonal
+    (copper-plate) dispatch feasible on the real, bus-level network.
+    Storage is held fixed at its zonal dispatch.
+    """
+    buses = data["buses"]
+    lines = data["lines"]
+    plants = data["plants"]
+    storages = data["storages"]
+    demand_units = data["demand_units"]
+    demand_df = data["demand_df"]
+    availability_df = data["availability_df"]
+    fuel_prices = data["fuel_prices"]
+
+    bus_to_area = {b: b for b in buses.index}
+    gen_area = {n: bus_to_area[row["node"]] for n, row in plants.iterrows()}
+    sto_area = {i: bus_to_area[row["node"]] for i, row in storages.iterrows()}
+
+    m = pyo.ConcreteModel(name="redispatch")
+
+    m.T = pyo.Set(initialize=list(demand_df.index), ordered=True)
+    m.K = pyo.Set(initialize=list(buses.index))
+    m.N = pyo.Set(initialize=list(plants.index))
+    m.I = pyo.Set(initialize=list(storages.index))
+    m.L = pyo.Set(initialize=list(lines.index))
+
+    mc = generator_marginal_cost(plants, fuel_prices)
+    m.c = pyo.Param(m.N, initialize=mc.to_dict())
+    m.p_max = pyo.Param(
+        m.N,
+        m.T,
+        initialize=generator_capacity(plants, availability_df, list(demand_df.index)),
+    )
+    m.p_min = pyo.Param(m.N, initialize=plants["min_power"].to_dict())
+    m.d = pyo.Param(
+        m.K, m.T, initialize=demand_by_area(demand_units, demand_df, bus_to_area)
+    )
+
+    # zonal market outcome this redispatch starts from
+    m.q0 = pyo.Param(
+        m.N,
+        m.T,
+        initialize={(n, t): zonal["dispatch"].at[t, n] for n in m.N for t in m.T},
+    )
+    m.s0 = pyo.Param(
+        m.I,
+        m.T,
+        initialize={(i, t): zonal["storage_net"].at[t, i] for i in m.I for t in m.T},
+    )
+
+    m.f_max = pyo.Param(m.L, initialize=(lines["s_nom"] * lines["s_max_pu"]).to_dict())
+    bus0 = lines["bus0"].to_dict()
+    bus1 = lines["bus1"].to_dict()
+
+    m.dq_up = pyo.Var(m.N, m.T, within=pyo.NonNegativeReals)
+    m.dq_down = pyo.Var(m.N, m.T, within=pyo.NonNegativeReals)
+    m.flow = pyo.Var(m.L, m.T, within=pyo.Reals)
+
+    m.dq_up_max = pyo.Constraint(
+        m.N, m.T, rule=lambda m, n, t: m.dq_up[n, t] <= m.p_max[n, t] - m.q0[n, t]
+    )
+    m.dq_down_max = pyo.Constraint(
+        m.N, m.T, rule=lambda m, n, t: m.dq_down[n, t] <= m.q0[n, t] - m.p_min[n]
+    )
+    m.flow_ub = pyo.Constraint(
+        m.L, m.T, rule=lambda m, ln, t: m.flow[ln, t] <= m.f_max[ln]
+    )
+    m.flow_lb = pyo.Constraint(
+        m.L, m.T, rule=lambda m, ln, t: m.flow[ln, t] >= -m.f_max[ln]
+    )
+
+    def balance_rule(m, k, t):
+        gen = sum(
+            m.q0[n, t] + m.dq_up[n, t] - m.dq_down[n, t]
+            for n in m.N
+            if gen_area[n] == k
+        )
+        sto = sum(m.s0[i, t] for i in m.I if sto_area[i] == k)
+        flow_out = sum(m.flow[ln, t] for ln in m.L if bus0[ln] == k) - sum(
+            m.flow[ln, t] for ln in m.L if bus1[ln] == k
+        )
+        return gen + sto - m.d[k, t] - flow_out == 0
+
+    m.balance = pyo.Constraint(m.K, m.T, rule=balance_rule)
+
+    def obj_rule(m):
+        return sum(m.c[n] * (m.dq_up[n, t] - m.dq_down[n, t]) for n in m.N for t in m.T)
+
+    m.obj = pyo.Objective(rule=obj_rule, sense=pyo.minimize)
+
+    return m
+
+
+def extract_redispatch_results(m: pyo.ConcreteModel) -> dict:
+    dq_up = pd.DataFrame({n: {t: pyo.value(m.dq_up[n, t]) for t in m.T} for n in m.N})
+    dq_down = pd.DataFrame(
+        {n: {t: pyo.value(m.dq_down[n, t]) for t in m.T} for n in m.N}
+    )
+    dispatch = pd.DataFrame(
+        {
+            n: {
+                t: pyo.value(m.q0[n, t])
+                + pyo.value(m.dq_up[n, t])
+                - pyo.value(m.dq_down[n, t])
+                for t in m.T
+            }
+            for n in m.N
+        }
+    )
+    flow = pd.DataFrame({ln: {t: pyo.value(m.flow[ln, t]) for t in m.T} for ln in m.L})
+    for df in (dq_up, dq_down, dispatch, flow):
+        df.index.name = "datetime"
+
+    def cost_at_t(t):
+        return sum(
+            pyo.value(m.c[n]) * (pyo.value(m.dq_up[n, t]) - pyo.value(m.dq_down[n, t]))
+            for n in m.N
+        )
+
+    cost = pd.Series({t: cost_at_t(t) for t in m.T}, name="redispatch_cost")
+    cost.index.name = "datetime"
+
+    return {
+        "dq_up": dq_up,
+        "dq_down": dq_down,
+        "dispatch": dispatch,
+        "flow": flow,
+        "cost": cost,
+        "total_cost": pyo.value(m.obj),
+    }
+
+
 def solve_model(m: pyo.ConcreteModel) -> None:
     solver_name = get_supported_solver_pyomo("appsi_highs")
     solver = pyo.SolverFactory(solver_name)
@@ -308,11 +481,18 @@ def run(representation: str, data: dict) -> dict:
     return extract_results(m, representation)
 
 
+def run_redispatch(data: dict, zonal: dict) -> dict:
+    m = build_redispatch_model(data, zonal)
+    solve_model(m)
+    return extract_redispatch_results(m)
+
+
 def main() -> None:
-    data = load_data()
+    data = load_data(n_hours=4)
 
     nodal = run("nodal", data)
     zonal = run("zonal", data)
+    redispatch = run_redispatch(data, zonal)
 
     RESULTS_DIR.mkdir(exist_ok=True)
     for name, res in (("nodal", nodal), ("zonal", zonal)):
@@ -322,51 +502,31 @@ def main() -> None:
         res["soc"].to_csv(RESULTS_DIR / f"soc_{name}.csv")
         res["cost"].to_csv(RESULTS_DIR / f"cost_{name}.csv")
     nodal["flow"].to_csv(RESULTS_DIR / "flow_nodal.csv")
+    redispatch["dq_up"].to_csv(RESULTS_DIR / "redispatch_up.csv")
+    redispatch["dq_down"].to_csv(RESULTS_DIR / "redispatch_down.csv")
+    redispatch["dispatch"].to_csv(RESULTS_DIR / "dispatch_zonal_plus_redispatch.csv")
+    redispatch["flow"].to_csv(RESULTS_DIR / "flow_redispatch.csv")
+    redispatch["cost"].to_csv(RESULTS_DIR / "cost_redispatch.csv")
 
-    print("=== Nodal prices (EUR/MWh) ===")
-    print(nodal["prices"].round(2))
-    print("\n=== Zonal price (EUR/MWh) ===")
-    print(zonal["prices"].round(2))
+    # --- absolute system costs over the whole horizon: always printed ---
+    zonal_plus_redispatch = zonal["total_cost"] + redispatch["total_cost"]
+    print("=== Absolute system cost over the simulated horizon (EUR) ===")
+    print(f"nodal:               {nodal['total_cost']:.2f}")
+    print(f"zonal:               {zonal['total_cost']:.2f}")
+    print(f"redispatch (on top): {redispatch['total_cost']:.2f}")
+    print(f"zonal + redispatch:  {zonal_plus_redispatch:.2f}")
 
-    cost_comparison = pd.DataFrame({"nodal": nodal["cost"], "zonal": zonal["cost"]})
-    cost_comparison["difference"] = cost_comparison["nodal"] - cost_comparison["zonal"]
+    cost_comparison = pd.DataFrame(
+        {
+            "nodal": nodal["cost"],
+            "zonal": zonal["cost"],
+            "redispatch": redispatch["cost"],
+        }
+    )
+    cost_comparison["zonal_plus_redispatch"] = (
+        cost_comparison["zonal"] + cost_comparison["redispatch"]
+    )
     cost_comparison.to_csv(RESULTS_DIR / "system_cost_comparison.csv")
-
-    print("\n=== System cost per time step (EUR) ===")
-    print(cost_comparison.round(2))
-
-    print(f"\nTotal system cost nodal: {nodal['total_cost']:.2f} EUR")
-    print(f"Total system cost zonal: {zonal['total_cost']:.2f} EUR")
-    print(
-        f"Difference (cost of respecting the grid vs. copper-plate): "
-        f"{nodal['total_cost'] - zonal['total_cost']:.2f} EUR"
-    )
-
-    # the zonal clearing ignores the line limit; check whether the physical
-    # flow implied by its dispatch would actually have fit on the line
-    line = data["lines"].iloc[0]
-    north = line["bus0"]
-    f_max = line["s_nom"] * line["s_max_pu"]
-    zonal_gen_north = sum(
-        zonal["dispatch"][n]
-        for n in zonal["dispatch"].columns
-        if data["plants"].at[n, "node"] == north
-    )
-    zonal_sto_north = sum(
-        zonal["storage_net"][i]
-        for i in zonal["storage_net"].columns
-        if data["storages"].at[i, "node"] == north
-    )
-    demand_north = sum(
-        data["demand_df"][d]
-        for d in data["demand_units"].index
-        if data["demand_units"].at[d, "node"] == north
-    )
-    implied_flow_north_to_south = zonal_gen_north + zonal_sto_north - demand_north
-
-    print(f"\nLine {line.name} limit: {f_max} MW")
-    print("Implied physical flow under zonal dispatch (NORTH->SOUTH):")
-    print(implied_flow_north_to_south.round(2))
 
 
 if __name__ == "__main__":
