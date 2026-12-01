@@ -88,7 +88,8 @@ def load_pypsa(
         max_power = generator.max_power or 1000
         # if p_nom is not set, generator.p_nom_extendable must be
         # ramps in PyPSA are per unit of the nominal power p_nom (which becomes max_power in ASSUME) and per snapshot
-        # we convert to MW/min here by dividing through the PyPSA network_timesteps timedelta
+        # we convert to MW/min here by dividing through the PyPSA network_timesteps timedelta to get MW/min, which is what PowerPlant expects.
+        # ramp = (% of capacity in MW per snapshot) * (capacity in MW) / (snapshot duration in minutes) = MW/min
         ramp_up = (
             generator.ramp_limit_up
             * max_power
@@ -115,8 +116,8 @@ def load_pypsa(
                 "node": generator.node,
                 "efficiency": 1,  # do not use generator.efficiency as it is respected in marginal_cost,
                 "fuel_type": generator.carrier,
-                "ramp_up": ramp_up,  # MW/timestep
-                "ramp_down": ramp_down,  # MW/timestep
+                "ramp_up": ramp_up,  # MW/min
+                "ramp_down": ramp_down,  # MW/min
                 "min_operating_time": generator.min_up_time or 1,
                 "min_down_time": generator.min_down_time or 1,
             },
