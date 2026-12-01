@@ -169,8 +169,8 @@ class BaseUnit:
             orderbook (Orderbook): The orderbook.
         """
 
-        product_type = marketconfig.product_type
-        self.calculate_cashflow(product_type, orderbook)
+        cashflow_type = marketconfig.cashflow_type or marketconfig.product_type
+        self.calculate_cashflow(cashflow_type, orderbook)
 
         self.bidding_strategies[marketconfig.market_id].calculate_reward(
             unit=self,
