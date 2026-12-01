@@ -147,26 +147,20 @@ def load_entsoe(
 
     for area in areas:
         logger.info(f"loading ENTSO-E data for {area}")
-        demand = entsoe.get_area_demand(
-            start, end, area, timestep, use_cache=use_cache
-        )
+        demand = entsoe.get_area_demand(start, end, area, timestep, use_cache=use_cache)
         # fill gaps in the load series so every simulation hour has a value
         demand = demand.reindex(index).ffill().bfill()
         generation = entsoe.get_area_generation(
             start, end, area, timestep, use_cache=use_cache
         )
-        capacity = entsoe.get_installed_capacity(
-            start, end, area, use_cache=use_cache
-        )
+        capacity = entsoe.get_installed_capacity(start, end, area, use_cache=use_cache)
         technologies = entsoe.aggregate_by_technology(capacity, generation)
         if demand_proxy == "generation":
             demand = _total_generation(technologies, index)
         # areas without a known centroid get (0, 0)
-        location = COUNTRY_LOCATIONS.get(area,
-                                         BIDDING_ZONE_LOCATIONS.get(area,
-                                                                    (0.0, 0.0)
-                                                                    )
-                                        )
+        location = COUNTRY_LOCATIONS.get(
+            area, BIDDING_ZONE_LOCATIONS.get(area, (0.0, 0.0))
+        )
 
         world.add_unit_operator(f"demand_{area}")
         world.add_unit(
