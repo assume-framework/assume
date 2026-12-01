@@ -206,12 +206,8 @@ class InfrastructureInterface:
         # conversion of capacities from kW to MW and ramp rates from %/h to MW/min is done in loader_oeds.py
         df["minPower"] = df["maxPower"] * 0.5  # MinPower = 1/2 MaxPower
         df["P0"] = df["minPower"] + 0.1
-        df["ramp_up"] = (
-            10 / 60
-        )  # 10% change per hour converted to %/min
-        df["ramp_down"] = (
-            10 / 60
-        )  # 10% change per hour converted to %/min
+        df["ramp_up"] = 10 / 60  # 10% change per hour converted to %/min
+        df["ramp_down"] = 10 / 60  # 10% change per hour converted to %/min
         df["min_down_time"] = 5  # default min stop time 5h
         df["min_operating_time"] = 5  # default min run time 5h
         df["on"] = 1  # on counter --> Plant is on till 1 hour
@@ -323,14 +319,16 @@ class InfrastructureInterface:
                 df.at[line, "maxPower"] * tech_params.get("minPower", 0) / 100
             )
             df.at[line, "P0"] = df.at[line, "minPower"]
-            df.at[line, "ramp_up"] = tech_params["ramp_up"] # %/min
-            df.at[line, "ramp_down"] = tech_params["ramp_down"] # %/min
+            df.at[line, "ramp_up"] = tech_params["ramp_up"]  # %/min
+            df.at[line, "ramp_down"] = tech_params["ramp_down"]  # %/min
             df.at[line, "eta"] = tech_params["eta"] / 100  # convert to percentage
             df.at[line, "chi"] = (
                 tech_params["chi"] / 1e3
             )  # [t CO2/MWh therm.] -> [t CO2/kWh therm.]
-            df.at[line, "min_down_time"] = tech_params["min_down_time"] # hours
-            df.at[line, "min_operating_time"] = tech_params["min_operating_time"] # hours
+            df.at[line, "min_down_time"] = tech_params["min_down_time"]  # hours
+            df.at[line, "min_operating_time"] = tech_params[
+                "min_operating_time"
+            ]  # hours
 
             start_cost = tech_params["start_cost"] / 1e3  # [€/MW] -> [€/kW]
             df.at[line, "start_cost"] = (

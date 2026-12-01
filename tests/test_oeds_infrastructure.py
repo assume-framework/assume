@@ -51,11 +51,11 @@ def test_set_default_params(mock_infrastructure):
     result = mock_infrastructure.set_default_params(df)
 
     assert result["minPower"].iloc[0] == 5000.0
-    assert (
-        result["ramp_up"].iloc[0] == pytest.approx(10 / 60)
+    assert result["ramp_up"].iloc[0] == pytest.approx(
+        10 / 60
     )  # in % of capacity per minute
-    assert (
-        result["ramp_down"].iloc[0] == pytest.approx(10 / 60)
+    assert result["ramp_down"].iloc[0] == pytest.approx(
+        10 / 60
     )  # in % of capacity per minute
     assert result["turbineTyp"].iloc[0] == "Dampfturbine"
     assert result["type"].iloc[0] == 2000

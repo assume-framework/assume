@@ -102,8 +102,12 @@ def load_pypsa(
         )
         ramp_up = None if pd.isna(ramp_up) else ramp_up
         ramp_down = None if pd.isna(ramp_down) else ramp_down
-        min_operating_time = (generator.min_up_time or 1) * (pd.Timedelta(index.freq).total_seconds() / 3600)
-        min_down_time = (generator.min_down_time or 1) * (pd.Timedelta(index.freq).total_seconds() / 3600)
+        min_operating_time = (generator.min_up_time or 1) * (
+            pd.Timedelta(index.freq).total_seconds() / 3600
+        )
+        min_down_time = (generator.min_down_time or 1) * (
+            pd.Timedelta(index.freq).total_seconds() / 3600
+        )
         world.add_unit(
             generator.name,
             unit_type,
