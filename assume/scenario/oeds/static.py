@@ -111,16 +111,21 @@ mastr_storage = {
     "Goldisthal": 8480,
 }
 
-# start cost given in [€/MW]
+# maxPower is in % of the units capacity
+# minPower given in % of the units capacity
+# ramps in % of the units capacity per minute (%/min)
+# eta is efficiency in %
 # chi in [t CO2/MWh therm.]
-# Set technical parameter corresponding to the type (0, 2000, 2024)
+# min_down_time and min_operating_time in hours
+# start cost given in [€/MW]
+# Set technical parameter corresponding to the type: (0, 2000, 2024) follows technical improvements from older to newer plants
 technical_parameter = {
     "hard coal": {
         0: {
             "maxPower": 100,
             "minPower": 40,
-            "ramp_up": 1,  # MW/min
-            "ramp_down": 1,  # MW/min
+            "ramp_up": 1,
+            "ramp_down": 1,
             "eta": 36,
             "chi": 0.355,
             "min_down_time": 9,
@@ -132,8 +137,8 @@ technical_parameter = {
         2000: {
             "maxPower": 100,
             "minPower": 33,
-            "ramp_up": 4,  # MW/min
-            "ramp_down": 4,  # MW/min
+            "ramp_up": 4,  
+            "ramp_down": 4,  
             "eta": 40,
             "chi": 0.355,
             "min_down_time": 7,
@@ -145,8 +150,8 @@ technical_parameter = {
         2024: {
             "maxPower": 100,
             "minPower": 25,
-            "ramp_up": 6,  # MW/min
-            "ramp_down": 6,  # MW/min
+            "ramp_up": 6,  
+            "ramp_down": 6,  
             "eta": 45,
             "chi": 0.355,
             "min_down_time": 5,
@@ -160,8 +165,8 @@ technical_parameter = {
         0: {
             "maxPower": 100,
             "minPower": 40,
-            "ramp_up": 2,  # MW/min
-            "ramp_down": 2,  # MW/min
+            "ramp_up": 2,  
+            "ramp_down": 2,  
             "eta": 45,
             "chi": 0.202,
             "min_down_time": 4,
@@ -173,8 +178,8 @@ technical_parameter = {
         2000: {
             "maxPower": 100,
             "minPower": 40,
-            "ramp_up": 4,  # MW/min
-            "ramp_down": 4,  # MW/min
+            "ramp_up": 4,  
+            "ramp_down": 4,  
             "eta": 55,
             "chi": 0.202,
             "min_down_time": 3,
@@ -186,8 +191,8 @@ technical_parameter = {
         2024: {
             "maxPower": 100,
             "minPower": 40,
-            "ramp_up": 8,  # MW/min
-            "ramp_down": 8,  # MW/min
+            "ramp_up": 8,  
+            "ramp_down": 8,  
             "eta": 65,
             "chi": 0.202,
             "min_down_time": 2,
@@ -201,8 +206,8 @@ technical_parameter = {
         0: {
             "maxPower": 100,
             "minPower": 40,
-            "ramp_up": 8,  # MW/min
-            "ramp_down": 8,  # MW/min
+            "ramp_up": 8,  
+            "ramp_down": 8,  
             "eta": 40,
             "chi": 0.202,
             "min_down_time": 4,
@@ -214,8 +219,8 @@ technical_parameter = {
         2000: {
             "maxPower": 100,
             "minPower": 40,
-            "ramp_up": 12,  # MW/min
-            "ramp_down": 12,  # MW/min
+            "ramp_up": 12,  
+            "ramp_down": 12,  
             "eta": 45,
             "chi": 0.202,
             "min_down_time": 3,
@@ -227,8 +232,8 @@ technical_parameter = {
         2024: {
             "maxPower": 100,
             "minPower": 40,
-            "ramp_up": 15,  # MW/min
-            "ramp_down": 15,  # MW/min
+            "ramp_up": 15,  
+            "ramp_down": 15,  
             "eta": 50,
             "chi": 0.202,
             "min_down_time": 2,
@@ -242,8 +247,8 @@ technical_parameter = {
         0: {
             "maxPower": 100,
             "minPower": 60,
-            "ramp_up": 1.0,  # MW/min
-            "ramp_down": 1.0,  # MW/min
+            "ramp_up": 1.0,  
+            "ramp_down": 2.0,  
             "eta": 34,
             "chi": 0.407,
             "min_down_time": 9,
@@ -255,8 +260,8 @@ technical_parameter = {
         2000: {
             "maxPower": 100,
             "minPower": 50,
-            "ramp_up": 2.5,  # MW/min
-            "ramp_down": 2.5,  # MW/min
+            "ramp_up": 2.5,  
+            "ramp_down": 3.5,  
             "eta": 40,
             "chi": 0.407,
             "min_down_time": 7,
@@ -268,8 +273,8 @@ technical_parameter = {
         2024: {
             "maxPower": 100,
             "minPower": 40,
-            "ramp_up": 4.0,  # MW/min
-            "ramp_down": 4.0,  # MW/min
+            "ramp_up": 4.0,  
+            "ramp_down": 4.0,  
             "eta": 45,
             "chi": 0.407,
             "min_down_time": 5,
@@ -283,8 +288,8 @@ technical_parameter = {
         0: {
             "maxPower": 100,
             "minPower": 50,
-            "ramp_up": 0.5,  # MW/min
-            "ramp_down": 0.5,  # MW/min
+            "ramp_up": 0.5,  
+            "ramp_down": 0.5,  
             "eta": 33,
             "chi": 0,
             "min_down_time": 22,
@@ -296,8 +301,8 @@ technical_parameter = {
         2000: {
             "maxPower": 100,
             "minPower": 45,
-            "ramp_up": 0.5,  # MW/min
-            "ramp_down": 0.5,  # MW/min
+            "ramp_up": 0.5,  
+            "ramp_down": 0.5,  
             "eta": 35,
             "chi": 0,
             "min_down_time": 22,
@@ -309,8 +314,8 @@ technical_parameter = {
         2024: {
             "maxPower": 100,
             "minPower": 40,
-            "ramp_up": 0.5,  # MW/min
-            "ramp_down": 0.5,  # MW/min
+            "ramp_up": 0.5,  
+            "ramp_down": 0.5,  
             "eta": 38,
             "chi": 0,
             "min_down_time": 22,

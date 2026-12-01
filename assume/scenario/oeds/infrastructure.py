@@ -201,15 +201,13 @@ class InfrastructureInterface:
         return df
 
     def set_default_params(self, df: pd.DataFrame):
+        # df holds the units coming from oeds/mastr
         # df["maxPower"] is Rated Power [kW]
+        # conversion of capacities from kW to MW and ramp rates from kW/h to MW/min is done in loader_oeds.py
         df["minPower"] = df["maxPower"] * 0.5  # MinPower = 1/2 MaxPower
         df["P0"] = df["minPower"] + 0.1
-        df["ramp_up"] = (
-            0.1 * df["maxPower"] / 1e3 / 60
-        )  # 10% change per hour, converted from kW to MW/min
-        df["ramp_down"] = (
-            0.1 * df["maxPower"] / 1e3 / 60
-        )  # 10% change per hour, converted from kW to MW/min
+        df["ramp_up"] = 0.1 * df["maxPower"] / 60 # 10% change per hour converted to %/min, result is kW/min
+        df["ramp_down"] = 0.1 * df["maxPower"] /60 # 10% change per hour converted to %/min, result is kW/min
         df["min_down_time"] = 5  # default min stop time 5h
         df["min_operating_time"] = 5  # default min run time 5h
         df["on"] = 1  # on counter --> Plant is on till 1 hour
@@ -313,7 +311,10 @@ class InfrastructureInterface:
                 tech_params = technical_parameter[current_fuel][type_year]
             else:
                 tech_params = technical_parameter["gas_combined"][0]
-
+            
+            # df holds data from oeds/mastr in kW
+            # tech_params are the parameters definde in static.py
+            # oeds/mastr does not provide any technical characteristics, so we use the parameters for estimations
             df.at[line, "minPower"] = (
                 df.at[line, "maxPower"] * tech_params.get("minPower", 0) / 100
             )
