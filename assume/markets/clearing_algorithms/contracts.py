@@ -398,7 +398,7 @@ class PayAsBidContractRole(MarketRole):
 def ppa(
     contract: dict,
     market_index: pd.Series,
-    future_generation_series: pd.Series,
+    volume_series: pd.Series,
     start: datetime,
     end: datetime,
 ):
@@ -410,7 +410,7 @@ def ppa(
     Args:
         contract (dict): the contract which is executed
         market_index (pd.Series): the market_index
-        generation_series (pd.Series): the actual generation or demand of the agent
+        volume_series (pd.Series): the actual generation or demand of the agent
         start (datetime.datetime): the start time of the contract
         end (datetime.datetime): the end time of the contract
 
@@ -420,7 +420,7 @@ def ppa(
     buyer_agent, seller_agent = contract["contractor_addr"], contract["agent_addr"]
     max_volume = contract["accepted_volume"]
     price = sum(
-        future_generation_series.clip(upper=max_volume).loc[start:end]
+        volume_series.clip(upper=max_volume).loc[start:end]
         * contract["contract_price"]
     )
     volume = 1
@@ -458,7 +458,7 @@ def ppa(
 def swingcontract(
     contract: dict,
     market_index: pd.Series,
-    demand_series: pd.Series,
+    volume_series: pd.Series,
     start: datetime,
     end: datetime,
 ):
@@ -468,7 +468,7 @@ def swingcontract(
     Args:
         contract (dict): the contract which is executed
         market_index (pd.Series): the market_index
-        demand_series (pd.Series): the actual generation or demand of the agent
+        volume_series (pd.Series): the actual generation or demand of the agent
         start (datetime.datetime): the start time of the contract
         end (datetime.datetime): the end time of the contract
 
@@ -484,9 +484,9 @@ def swingcontract(
     outer_price = contract["contract_price"] * 1.5  # ct/kwh
     # TODO does not work with multiple markets with differing time scales..
     # this only works for whole trading hours (as x MW*1h == x MWh)
-    demand = demand_series.loc[start:end]
-    normal = demand[(minDCQ <= demand) & (demand <= maxDCQ)] * set_price
-    expensive = demand[(minDCQ > demand) | (demand > maxDCQ)] * outer_price
+    volume = volume_series.loc[start:end]
+    normal = volume[(minDCQ <= volume) & (volume <= maxDCQ)] * set_price
+    expensive = volume[(minDCQ > volume) | (volume > maxDCQ)] * outer_price
     price = sum(normal) + sum(expensive)
     volume = 1
     # volume is hard to calculate with differing units?
@@ -525,7 +525,7 @@ def swingcontract(
 def cfd(
     contract: dict,
     market_index: pd.Series,
-    gen_series: pd.Series,
+    volume_series: pd.Series,
     start: datetime,
     end: datetime,
 ):
@@ -535,7 +535,7 @@ def cfd(
     Args:
         contract (dict): the contract which is executed
         market_index (pd.Series): the market_index
-        demand_series (pd.Series): the actual generation or demand of the agent
+        volume_series (pd.Series): the actual generation or demand of the agent
         start (datetime.datetime): the start time of the contract
         end (datetime.datetime): the end time of the contract
 
@@ -548,8 +548,8 @@ def cfd(
     # this only works for whole trading hours (as x MW*1h == x MWh)
     max_volume = contract["accepted_volume"]
     market_difference = contract["contract_price"] - market_index.loc[start:end]
-    contracted_generation = gen_series.clip(upper=max_volume).loc[start:end]
-    price_series = market_difference * contracted_generation
+    contracted_volume = volume_series.clip(upper=max_volume).loc[start:end]
+    price_series = market_difference * contracted_volume
     price = price_series.dropna().sum()
     volume = 1
     # volume is hard to calculate with differing units?
@@ -589,7 +589,7 @@ def cfd(
 def market_premium(
     contract: dict,
     market_index: pd.Series,
-    gen_series: pd.Series,
+    volume_series: pd.Series,
     start: datetime,
     end: datetime,
 ):
@@ -600,7 +600,7 @@ def market_premium(
     Args:
         contract (dict): the contract which is executed
         market_index (pd.Series): the market_index
-        demand_series (pd.Series): the actual generation or demand of the agent
+        volume_series (pd.Series): the actual generation or demand of the agent
         start (datetime.datetime): the start time of the contract
         end (datetime.datetime): the end time of the contract
 
@@ -614,8 +614,8 @@ def market_premium(
     # https://www.gesetze-im-internet.de/eeg_2014/__51.html
     max_volume = contract["accepted_volume"]
     market_difference = contract["contract_price"] - market_index.loc[start:end]
-    contracted_generation = gen_series.clip(upper=max_volume).loc[start:end]
-    price_series = market_difference * contracted_generation
+    contracted_volume = volume_series.clip(upper=max_volume).loc[start:end]
+    price_series = market_difference * contracted_volume
     price_series = price_series.dropna()
 
     # sum only where contract price is above market price
@@ -657,7 +657,7 @@ def market_premium(
 def feed_in_tariff(
     contract: dict,
     market_index: pd.Series,
-    client_series: pd.Series,
+    volume_series: pd.Series,
     start: datetime,
     end: datetime,
 ):
@@ -665,7 +665,8 @@ def feed_in_tariff(
     # TODO does not work with multiple markets with differing time scales..
     # this only works for whole trading hours (as x MW*1h == x MWh)
     # multiply by a "hours_per_unit" factor to fix
-    price_series = contract["contract_price"] * client_series.loc[start:end].sum()
+    max_volume = contract["accepted_volume"]
+    price_series = contract["contract_price"] * volume_series.clip(upper=max_volume).loc[start:end].sum()
     price = price_series.mean()
     # XXX the volume of 1 is required to have something to multiply the price with.
     # Another solution would be to switch the product_type to "financial_support" here
