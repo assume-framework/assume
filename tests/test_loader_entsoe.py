@@ -364,8 +364,8 @@ def test_load_entsoe_builds_world(mock_entsoe_data, hourly_index):
     end = datetime(2024, 1, 2, 23, 0)
 
     mock_interface = MagicMock()
-    mock_interface.get_country_demand.return_value = demand
-    mock_interface.get_country_generation.return_value = generation
+    mock_interface.get_area_demand.return_value = demand
+    mock_interface.get_area_generation.return_value = generation
     mock_interface.get_installed_capacity.return_value = capacity
     mock_interface.aggregate_by_technology.return_value = (
         EntsoeInterface.aggregate_by_technology(capacity, generation)
@@ -474,7 +474,7 @@ def test_flatten_columns_collapses_duplicates():
     assert flat["Wind"].tolist() == [3.0, 7.0]
 
 
-def test_get_country_demand_handles_series_and_single_column(tmp_path, hourly_index):
+def test_get_area_demand_handles_series_and_single_column(tmp_path, hourly_index):
     start = datetime(2024, 1, 1)
     end = datetime(2024, 1, 2, 23, 0)
     timestep = timedelta(hours=1)
@@ -491,14 +491,14 @@ def test_get_country_demand_handles_series_and_single_column(tmp_path, hourly_in
         iface.cache_dir = tmp_path / f"cache_{i}"
         iface.client.query_load.return_value = response
         if i < 2:
-            demand = iface.get_country_demand(start, end, "DE", timestep)
+            demand = iface.get_area_demand(start, end, "DE", timestep)
             assert isinstance(demand, pd.Series)
             assert len(demand) == 48
             assert demand.iloc[0] == 0.0
             assert demand.iloc[47] == 47.0
         else:
             with pytest.raises(AssumeException, match="Unexpected ENTSO-E load format"):
-                iface.get_country_demand(start, end, "DE", timestep)
+                iface.get_area_demand(start, end, "DE", timestep)
 
 
 def test_generation_cache_single_column_stays_dataframe(tmp_path, hourly_index):
@@ -513,7 +513,7 @@ def test_generation_cache_single_column_stays_dataframe(tmp_path, hourly_index):
         cache_path
     )
 
-    generation = iface.get_country_generation(
+    generation = iface.get_area_generation(
         start, end, "DE", timestep, use_cache=True
     )
     assert isinstance(generation, pd.DataFrame)
@@ -676,8 +676,8 @@ def test_demand_unit_max_power_matches_negative_forecaster(hourly_index):
     capacity = pd.Series({"Solar": 80_000.0})
 
     mock_interface = MagicMock()
-    mock_interface.get_country_demand.return_value = demand
-    mock_interface.get_country_generation.return_value = generation
+    mock_interface.get_area_demand.return_value = demand
+    mock_interface.get_area_generation.return_value = generation
     mock_interface.get_installed_capacity.return_value = capacity
     mock_interface.aggregate_by_technology.return_value = (
         EntsoeInterface.aggregate_by_technology(capacity, generation)
@@ -799,7 +799,7 @@ def test_demand_is_utc_across_spring_dst(tmp_path):
     iface.client.query_load.return_value = pd.Series(1.0, index=local)
     start, end = datetime(2024, 3, 30, 11), datetime(2024, 4, 1, 10)
     timestep = timedelta(hours=1)
-    demand = iface.get_country_demand(start, end, "DE", timestep, use_cache=False)
+    demand = iface.get_area_demand(start, end, "DE", timestep, use_cache=False)
     assert demand.index.is_unique
     assert (
         demand.index.freq is not None
@@ -826,10 +826,10 @@ def test_cache_roundtrip_across_spring_dst(tmp_path):
     start, end = datetime(2024, 3, 30, 11), datetime(2024, 4, 1, 10)
     timestep = timedelta(hours=1)
 
-    demand = iface.get_country_demand(start, end, "DE", timestep)
-    generation = iface.get_country_generation(start, end, "DE", timestep)
-    cached_demand = iface.get_country_demand(start, end, "DE", timestep)
-    cached_generation = iface.get_country_generation(start, end, "DE", timestep)
+    demand = iface.get_area_demand(start, end, "DE", timestep)
+    generation = iface.get_area_generation(start, end, "DE", timestep)
+    cached_demand = iface.get_area_demand(start, end, "DE", timestep)
+    cached_generation = iface.get_area_generation(start, end, "DE", timestep)
 
     assert iface.client.query_load.call_count == 1
     assert iface.client.query_generation.call_count == 1
@@ -849,7 +849,7 @@ def test_single_row_caches_stay_series(tmp_path):
         demand_path
     )
     timestep = timedelta(hours=1)
-    demand = iface.get_country_demand(start, end, "DE", timestep, use_cache=True)
+    demand = iface.get_area_demand(start, end, "DE", timestep, use_cache=True)
     assert isinstance(demand, pd.Series)
     assert len(demand) == 1
 
