@@ -223,7 +223,13 @@ class InstratFuelPrices:
         coal_data = self._download(COAL_URL, query_start, end)
         if not coal_data.empty:
             pln_eur = self._pln_to_eur(coal_data.index)
-            steam_coal_eur_per_gj = coal_data["PSCMI1 PLN per GJ"] * pln_eur
+            # the instrat API renamed "PSCMI1 PLN per GJ" to "pscmi1_pln_per_gj"
+            column = next(
+                c
+                for c in coal_data.columns
+                if c.lower().replace(" ", "_") == "pscmi1_pln_per_gj"
+            )
+            steam_coal_eur_per_gj = coal_data[column] * pln_eur
             # EUR/GJ -> EUR/MWh thermal (1 GJ = 277.8 kWh)
             series = _sanitize_daily_prices(
                 steam_coal_eur_per_gj / GJ_TO_KWH * 1e3,
