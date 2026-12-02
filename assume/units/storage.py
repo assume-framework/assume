@@ -14,6 +14,7 @@ from assume.common.exceptions import ValidationError
 from assume.common.fast_pandas import FastSeries
 from assume.common.forecaster import UnitForecaster
 from assume.common.market_objects import MarketConfig, Orderbook
+from assume.common.utils import convert_ramp_to_timestep
 
 logger = logging.getLogger(__name__)
 
@@ -42,10 +43,10 @@ class Storage(SupportsMinMaxCharge):
         efficiency_discharge (float): The efficiency of the storage unit while discharging.
         additional_cost_charge (float, optional): Additional costs associated with power consumption, in EUR/MWh. Defaults to 0.
         additional_cost_discharge (float, optional): Additional costs associated with power generation, in EUR/MWh. Defaults to 0.
-        ramp_up_charge (float): The ramp up rate of charging the storage unit in MW/15 minutes (negative value).
-        ramp_down_charge (float): The ramp down rate of charging the storage unit in MW/15 minutes (negative value).
-        ramp_up_discharge (float): The ramp up rate of discharging the storage unit in MW/15 minutes.
-        ramp_down_discharge (float): The ramp down rate of discharging the storage unit in MW/15 minutes.
+        ramp_up_charge (float): The ramp up rate of charging the storage unit in MW/min (negative value).
+        ramp_down_charge (float): The ramp down rate of charging the storage unit in MW/min (negative value).
+        ramp_up_discharge (float): The ramp up rate of discharging the storage unit in MW/min.
+        ramp_down_discharge (float): The ramp down rate of discharging the storage unit in MW/min.
         simultaneous_charge_discharge_ramping (bool): Defines if ramping limits can be used on both sides simultaneously. Defaults to False.
         hot_start_cost (float): The hot start cost of the storage unit in €/MW.
         warm_start_cost (float): The warm start cost of the storage unit in €/MW.
@@ -240,10 +241,17 @@ class Storage(SupportsMinMaxCharge):
                 id=self.id,
                 field="ramp_down_discharge",
             )
-        self.ramp_up_charge = ramp_up_charge
-        self.ramp_down_charge = ramp_down_charge
-        self.ramp_up_discharge = ramp_up_discharge
-        self.ramp_down_discharge = ramp_down_discharge
+
+        self.ramp_up_charge = convert_ramp_to_timestep(ramp_up_charge, self.index.freq)
+        self.ramp_down_charge = convert_ramp_to_timestep(
+            ramp_down_charge, self.index.freq
+        )
+        self.ramp_up_discharge = convert_ramp_to_timestep(
+            ramp_up_discharge, self.index.freq
+        )
+        self.ramp_down_discharge = convert_ramp_to_timestep(
+            ramp_down_discharge, self.index.freq
+        )
         self.simultaneous_charge_discharge_ramping = (
             simultaneous_charge_discharge_ramping
         )
@@ -368,13 +376,17 @@ class Storage(SupportsMinMaxCharge):
         Adds the accepted volumes (see ``SupportsMinMaxCharge.set_dispatch_plan``)
         and, for redispatch, records them in ``outputs["redispatch_energy"]``.
 
-        ``outputs["energy"]`` keeps the committed plan, now including redispatch; it
-        is only corrected to what the storage can run at delivery
-        (:meth:`execute_current_dispatch`).
+        ``outputs["energy"]`` keeps the committed plan; it is only corrected to what
+        the storage can run at delivery (:meth:`execute_current_dispatch`). The one
+        exception are time steps with an accepted redispatch volume: the clearing
+        moved the storage around the baseline of its bid (``volume``, what it can
+        run of the plan), so the plan there becomes baseline + redispatch, which is
+        what the clearing solved for. Otherwise a plan the storage cannot run would
+        be clipped again at delivery and the redispatch would not be delivered.
 
-        Time steps with an accepted redispatch volume are locked
-        (:meth:`is_redispatch_called`): strategies for markets that clear after
-        redispatch (e.g. intraday) must not bid for them.
+        These time steps are locked (:meth:`is_redispatch_called`): strategies for
+        markets that clear after redispatch (e.g. intraday) must not bid for them,
+        so no later market relies on the committed plan there.
 
         Args:
             marketconfig (MarketConfig): The market configuration.
@@ -387,10 +399,12 @@ class Storage(SupportsMinMaxCharge):
             and getattr(marketconfig, "market_mechanism", None) == "redispatch"
         ):
             for order in orderbook:
-                end_excl = order["end_time"] - self.index.freq
-                self.outputs["redispatch_energy"].loc[
-                    order["start_time"] : end_excl
-                ] += order["accepted_volume"]
+                span = slice(order["start_time"], order["end_time"] - self.index.freq)
+                accepted = order["accepted_volume"]
+                self.outputs["redispatch_energy"].loc[span] += accepted
+                if accepted and "volume" in order:
+                    # deliver what the clearing solved for: bid baseline + redispatch
+                    self.outputs["energy"].loc[span] = order["volume"] + accepted
 
     def is_redispatch_called(self, start: datetime) -> bool:
         """
