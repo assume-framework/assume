@@ -13,8 +13,21 @@ Upcoming Release
   e.g. ``pip install git+https://github.com/assume-framework/assume``
 
 
+**Documentation:**
+  - **Conventions page** (#944): New page that collects the conventions used in ASSUME, i.e. that naive datetimes are UTC (and which helpers to use instead of ``datetime.timestamp()``, ``datetime.fromtimestamp()`` and ``rrule``), that timestamps label the start of a time step, the definition of the state of charge and the sign conventions of trades, storages, redispatch and ramps.
+  - **Combining learning strategies** (#900, #901): Documented that all learning strategies of a simulation need the same foresight, action and observation dimensions, listed the dimensions of the built-in learning strategies, and documented that all learning units are assigned to ``Operator-RL``, so ``portfolio_learning`` cannot be combined with unit-level learning strategies yet.
+  - **Learning config** (#672): Fixed the documented default of ``replay_buffer_size`` (50000), explained the difference between ``exploration_noise_std`` and ``noise_sigma``, and added typical ranges for ``learning_rate``, ``gamma`` and ``tau``.
+  - **Runtime and memory of learning** (#886): Added rough runtime and memory figures for trainings with different numbers of learning agents on CPU and GPU.
+
+**Improvements:**
+  - **Faster** ``FastSeries`` **and** ``FastIndex`` (#958): Date lookups and datetime slices are cached on the index, and single datetimes are checked first in ``[]``, ``.loc`` and ``.at``, which makes these accesses about 5x faster. A two-week run of ``example_03`` takes about a quarter less time.
+  - **Breaking:** ``FastSeries[]`` **slices only take datetimes** (#958): Integer slices like ``s[2:4]`` now raise a ``TypeError``, use ``s.iloc[2:4]`` for positional slicing instead. ``.loc`` and ``.at`` now return the series itself and ``.iat`` returns ``.iloc``, so ``FastSeriesLocIndexer``, ``FastSeriesAtIndexer`` and ``FastSeriesIatIndexer`` are no longer exported from ``assume.common.fast_pandas``.
+
 **Bug Fixes:**
-  - **Fix nodal clearing for units with several bids per product**: The clearing pivoted the orderbook on unit and start time, so a unit sending more than one bid for the same product, as the flexable strategy for units with a minimum output, the two price learning strategy and the elastic demand strategy do, raised ``Index contains duplicate entries, cannot reshape``. The market role logged ``clearing failed``, the simulation ran on, and that clearing gave no results. Each bid now gets its own generator in the clearing network and its own accepted volume and price.
+  - **Compare Scenarios dashboard: bid difference panels** (#787): "Accepted Bid Prices Difference" and "Accepted Bid Volume Difference" compared the selected simulation with itself and always showed 0. They now compare ``simulation`` with ``simulation_comp``.
+  - **Positional indexing in** ``FastSeries`` (#958): ``.iloc`` now follows numpy and pandas semantics. ``s.iloc[:0] = x`` overwrote the whole series and now changes nothing, ``s.iloc[::-1]`` and ``s[::-1]`` returned an empty array and now return the series reversed, ``s.iloc[-1]`` raised an ``IndexError`` and now returns the last value, and numpy integers such as ``np.int64(2)`` are accepted as positions. Datetime slices with a negative step, which returned wrong values, now raise a ``ValueError``.
+  - **Fix nodal clearing for units with several bids per product (#873)**: The clearing pivoted the orderbook on unit and start time, so a unit sending more than one bid for the same product raised Index contains duplicate entries, cannot reshape. The market role logged clearing failed, the simulation ran on, and that clearing gave no results. Each bid now gets its own generator in the PyPSA clearing network and its own accepted volume and price.
+
 
 0.7.0 - (11th November 2026)
 =========================
