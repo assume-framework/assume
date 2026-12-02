@@ -230,8 +230,9 @@ class RedispatchMarketRole(MarketRole):
                     f"Market '{self.marketconfig.market_id}': every storage bid "
                     "needs 'soc' (see StorageEnergyHeuristicRedispatchStrategy)."
                 )
-            # the state of charge runs through all snapshots, so a storage that
-            # takes part has to bid every product (an idle one with volume 0)
+            # a storage that takes part in redispatch is obliged to bid every
+            # product (an idle one with volume 0): its state of charge runs
+            # through all snapshots, and a gap would leave the schedule unknown
             n_products = orderbook_df["start_time"].nunique()
             n_bids = storage_bids.groupby("unit_id")["start_time"].nunique()
             incomplete = n_bids.index[n_bids < n_products].tolist()
@@ -239,7 +240,8 @@ class RedispatchMarketRole(MarketRole):
                 raise ValueError(
                     f"Market '{self.marketconfig.market_id}': storage units "
                     f"{incomplete} did not bid every product; a storage taking "
-                    "part in redispatch has to bid all of them."
+                    "part in redispatch is obliged to bid all of them (volume 0 "
+                    "when idle)."
                 )
             soc_pivot = orderbook_df.pivot(
                 index="start_time", columns="unit_id", values="soc"
