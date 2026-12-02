@@ -426,8 +426,10 @@ class Storage(SupportsMinMaxCharge):
         in the time step starting at ``start``.
 
         Only the nameplate power and the capacity reserved on other markets (CRM)
-        limit it, using the same convention as :meth:`calculate_min_max_charge` and
-        :meth:`calculate_min_max_discharge`. The state of charge is NOT applied
+        limit it: reserved positive capacity reduces the discharge range, reserved
+        negative capacity the charge range. The reserved capacities are taken as
+        amounts (``abs``), since strategies record negative capacity with either
+        sign. The state of charge is NOT applied
         here: the redispatch clearing models the storage as a PyPSA ``StorageUnit``
         with its own state of charge (see :meth:`redispatch_storage_callback`).
 
@@ -438,10 +440,10 @@ class Storage(SupportsMinMaxCharge):
             tuple[float, float]: Lowest (charging, <= 0) and highest (discharging,
             >= 0) absolute power in MW.
         """
-        capacity_pos = self.outputs["capacity_pos"].at[start]
-        capacity_neg = self.outputs["capacity_neg"].at[start]
+        capacity_pos = abs(self.outputs["capacity_pos"].at[start])
+        capacity_neg = abs(self.outputs["capacity_neg"].at[start])
         max_power = self.max_power_discharge - capacity_pos
-        min_power = self.max_power_charge - capacity_neg
+        min_power = self.max_power_charge + capacity_neg
         return min(min_power, 0.0), max(max_power, 0.0)
 
     @staticmethod

@@ -1284,3 +1284,20 @@ def test_redispatch_is_delivered_around_the_baseline_of_the_bid(small_storage):
     assert s.outputs["energy"].at[t[0]] == pytest.approx(-5.0)
     assert s.execute_current_dispatch(t[0], t[0])[0] == pytest.approx(-5.0)
     assert s.outputs["redispatch_energy"].at[t[0]] == pytest.approx(5.0)
+
+
+@pytest.mark.parametrize("capacity_neg", [30.0, -30.0])
+def test_calculate_redispatch_power_limits_remove_reserved_capacity(
+    small_storage, capacity_neg
+):
+    """
+    Capacity reserved on other markets is not offered again: 5 MW positive
+    reserve shrinks the discharge range, 30 MW negative reserve the charge range
+    (recorded with either sign by the strategies).
+    """
+    s = small_storage
+    t = s.index
+    s.max_power_charge = -100.0
+    s.outputs["capacity_pos"].at[t[0]] = 5.0
+    s.outputs["capacity_neg"].at[t[0]] = capacity_neg
+    assert s.calculate_redispatch_power_limits(t[0]) == (-70.0, 15.0)
