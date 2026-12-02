@@ -244,10 +244,15 @@ default parameters of hydro storage units (duration, charge/discharge
 efficiency and round-trip cost) can be tuned with the ``efficiencies`` and
 ``storage_defaults`` arguments of :py:meth:`assume.scenario.loader_entsoe.load_entsoe`.
 
+The ``areas`` argument takes ISO country codes (``["DE"]``) or ENTSO-E bidding
+zone names as used by ``entsoe-py`` (``["DE_LU", "DK_1", "DK_2"]``). Each area
+becomes one demand unit operator and one generation unit operator. Units are
+placed at approximate area centroids; unknown areas are placed at ``(0, 0)``.
+
 By default the demand to be served is the actual load. Because generation
 follows the realised profiles, imports and exports are not part of the market
 in an island setup. With ``demand_proxy="generation"`` the total realised
-generation of the country is served instead, which includes net exports and
+generation of the area is served instead, which includes net exports and
 excludes net imports. Note that realised generation already reflects the actual
 dispatch, so a comparison against historic prices is then partly circular.
 
