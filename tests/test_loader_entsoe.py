@@ -21,6 +21,8 @@ from assume.scenario.entsoe_helper.fuel_prices import (
     InstratFuelPrices,
 )
 from assume.scenario.entsoe_helper.mappings import (
+    BIDDING_ZONE_LOCATIONS,
+    COUNTRY_LOCATIONS,
     DEFAULT_CO2_PRICE_EUR_T,
     DEFAULT_EFFICIENCIES,
     DEFAULT_STORAGE_ADDITIONAL_COST,
@@ -364,8 +366,8 @@ def test_load_entsoe_builds_world(mock_entsoe_data, hourly_index):
     end = datetime(2024, 1, 2, 23, 0)
 
     mock_interface = MagicMock()
-    mock_interface.get_country_demand.return_value = demand
-    mock_interface.get_country_generation.return_value = generation
+    mock_interface.get_area_demand.return_value = demand
+    mock_interface.get_area_generation.return_value = generation
     mock_interface.get_installed_capacity.return_value = capacity
     mock_interface.aggregate_by_technology.return_value = (
         EntsoeInterface.aggregate_by_technology(capacity, generation)
@@ -474,7 +476,7 @@ def test_flatten_columns_collapses_duplicates():
     assert flat["Wind"].tolist() == [3.0, 7.0]
 
 
-def test_get_country_demand_handles_series_and_single_column(tmp_path, hourly_index):
+def test_get_area_demand_handles_series_and_single_column(tmp_path, hourly_index):
     start = datetime(2024, 1, 1)
     end = datetime(2024, 1, 2, 23, 0)
     timestep = timedelta(hours=1)
@@ -491,14 +493,14 @@ def test_get_country_demand_handles_series_and_single_column(tmp_path, hourly_in
         iface.cache_dir = tmp_path / f"cache_{i}"
         iface.client.query_load.return_value = response
         if i < 2:
-            demand = iface.get_country_demand(start, end, "DE", timestep)
+            demand = iface.get_area_demand(start, end, "DE", timestep)
             assert isinstance(demand, pd.Series)
             assert len(demand) == 48
             assert demand.iloc[0] == 0.0
             assert demand.iloc[47] == 47.0
         else:
             with pytest.raises(AssumeException, match="Unexpected ENTSO-E load format"):
-                iface.get_country_demand(start, end, "DE", timestep)
+                iface.get_area_demand(start, end, "DE", timestep)
 
 
 def test_generation_cache_single_column_stays_dataframe(tmp_path, hourly_index):
@@ -513,9 +515,7 @@ def test_generation_cache_single_column_stays_dataframe(tmp_path, hourly_index):
         cache_path
     )
 
-    generation = iface.get_country_generation(
-        start, end, "DE", timestep, use_cache=True
-    )
+    generation = iface.get_area_generation(start, end, "DE", timestep, use_cache=True)
     assert isinstance(generation, pd.DataFrame)
     assert list(generation.columns) == ["Solar"]
     assert len(generation) == 48
@@ -676,8 +676,8 @@ def test_demand_unit_max_power_matches_negative_forecaster(hourly_index):
     capacity = pd.Series({"Solar": 80_000.0})
 
     mock_interface = MagicMock()
-    mock_interface.get_country_demand.return_value = demand
-    mock_interface.get_country_generation.return_value = generation
+    mock_interface.get_area_demand.return_value = demand
+    mock_interface.get_area_generation.return_value = generation
     mock_interface.get_installed_capacity.return_value = capacity
     mock_interface.aggregate_by_technology.return_value = (
         EntsoeInterface.aggregate_by_technology(capacity, generation)
@@ -799,7 +799,7 @@ def test_demand_is_utc_across_spring_dst(tmp_path):
     iface.client.query_load.return_value = pd.Series(1.0, index=local)
     start, end = datetime(2024, 3, 30, 11), datetime(2024, 4, 1, 10)
     timestep = timedelta(hours=1)
-    demand = iface.get_country_demand(start, end, "DE", timestep, use_cache=False)
+    demand = iface.get_area_demand(start, end, "DE", timestep, use_cache=False)
     assert demand.index.is_unique
     assert (
         demand.index.freq is not None
@@ -826,10 +826,10 @@ def test_cache_roundtrip_across_spring_dst(tmp_path):
     start, end = datetime(2024, 3, 30, 11), datetime(2024, 4, 1, 10)
     timestep = timedelta(hours=1)
 
-    demand = iface.get_country_demand(start, end, "DE", timestep)
-    generation = iface.get_country_generation(start, end, "DE", timestep)
-    cached_demand = iface.get_country_demand(start, end, "DE", timestep)
-    cached_generation = iface.get_country_generation(start, end, "DE", timestep)
+    demand = iface.get_area_demand(start, end, "DE", timestep)
+    generation = iface.get_area_generation(start, end, "DE", timestep)
+    cached_demand = iface.get_area_demand(start, end, "DE", timestep)
+    cached_generation = iface.get_area_generation(start, end, "DE", timestep)
 
     assert iface.client.query_load.call_count == 1
     assert iface.client.query_generation.call_count == 1
@@ -849,7 +849,7 @@ def test_single_row_caches_stay_series(tmp_path):
         demand_path
     )
     timestep = timedelta(hours=1)
-    demand = iface.get_country_demand(start, end, "DE", timestep, use_cache=True)
+    demand = iface.get_area_demand(start, end, "DE", timestep, use_cache=True)
     assert isinstance(demand, pd.Series)
     assert len(demand) == 1
 
@@ -872,3 +872,80 @@ def test_instrat_download_sorts_descending_data():
             "http://x", datetime(2024, 1, 1), datetime(2024, 1, 2)
         )
     assert df.index.is_monotonic_increasing
+
+
+def test_bidding_zone_locations_are_valid_entsoe_areas():
+    Area = pytest.importorskip("entsoe.mappings").Area
+
+    for key in {*BIDDING_ZONE_LOCATIONS, *COUNTRY_LOCATIONS}:
+        assert key in Area.__members__, key
+
+
+def test_load_entsoe_accepts_bidding_zones(mock_entsoe_data):
+    demand, generation, capacity = mock_entsoe_data
+    mock_interface = MagicMock()
+    mock_interface.get_area_demand.return_value = demand
+    mock_interface.get_area_generation.return_value = generation
+    mock_interface.get_installed_capacity.return_value = capacity
+    mock_interface.aggregate_by_technology.return_value = (
+        EntsoeInterface.aggregate_by_technology(capacity, generation)
+    )
+    world = MagicMock()
+    strategy = {"EOM": "powerplant_energy_naive"}
+    bidding_strategies = {
+        key: strategy
+        for key in ("solar", "wind", "gas", "nuclear", "biomass", "storage")
+    }
+    bidding_strategies["demand"] = {"EOM": "demand_energy_naive"}
+
+    with (
+        patch(
+            "assume.scenario.loader_entsoe.EntsoeInterface",
+            return_value=mock_interface,
+        ),
+        patch(
+            "assume.scenario.loader_entsoe.InstratFuelPrices.get_fuel_prices",
+            return_value={},
+        ),
+    ):
+        load_entsoe(
+            world,
+            "entsoe_test",
+            "zones",
+            datetime(2024, 1, 1),
+            datetime(2024, 1, 2, 23, 0),
+            ["de_lu", "XX_UNKNOWN"],
+            [],
+            bidding_strategies,
+            api_key="test-key",
+        )
+
+    world.add_unit_operator.assert_any_call("demand_DE_LU")
+    world.add_unit_operator.assert_any_call("generation_XX_UNKNOWN")
+    locations = {
+        call.args[3]["node"]: call.args[3]["location"]
+        for call in world.add_unit.call_args_list
+        if call.args[1] == "demand"
+    }
+    assert locations["DE_LU"] == COUNTRY_LOCATIONS["DE"]
+    assert locations["XX_UNKNOWN"] == (0.0, 0.0)
+
+
+def test_installed_capacity_missing_data_falls_back_to_peak_generation(
+    tmp_path, mock_entsoe_data
+):
+    class NoMatchingDataError(Exception):
+        pass
+
+    _, generation, _ = mock_entsoe_data
+    iface = EntsoeInterface.__new__(EntsoeInterface)
+    iface.client = MagicMock()
+    iface.cache_dir = tmp_path
+    iface.client.query_installed_generation_capacity.side_effect = NoMatchingDataError()
+    capacity = iface.get_installed_capacity(
+        datetime(2024, 1, 1), datetime(2024, 1, 2), "SE_3", use_cache=False
+    )
+    assert capacity.empty
+
+    technologies = EntsoeInterface.aggregate_by_technology(capacity, generation)
+    assert technologies["solar"]["capacity_mw"] == generation["Solar"].max()
