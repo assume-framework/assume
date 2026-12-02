@@ -25,6 +25,7 @@ Upcoming Release
   - **Combining learning strategies** (#900, #901): Documented that all learning strategies of a simulation need the same foresight, action and observation dimensions, listed the dimensions of the built-in learning strategies, and documented that all learning units are assigned to ``Operator-RL``, so ``portfolio_learning`` cannot be combined with unit-level learning strategies yet.
   - **Learning config** (#672): Fixed the documented default of ``replay_buffer_size`` (50000), explained the difference between ``exploration_noise_std`` and ``noise_sigma``, and added typical ranges for ``learning_rate``, ``gamma`` and ``tau``.
   - **Runtime and memory of learning** (#886): Added rough runtime and memory figures for trainings with different numbers of learning agents on CPU and GPU.
+  - **ENTSO-E loader allows bidding zone keys**: ``load_entsoe`` takes ``areas`` instead of ``countries``, so scenarios can be loaded per country or per bidding zone (e.g. ``DE_LU``, ``DK_1``) from the ENTSO-E Transparency Platform. Bidding zones get approximate centroid locations from ``BIDDING_ZONE_LOCATIONS``. The ``EntsoeInterface`` methods ``get_country_demand`` and ``get_country_generation`` are now ``get_area_demand`` and ``get_area_generation``.
 
 **Bug Fixes:**
   - **Compare Scenarios dashboard: bid difference panels** (#787): "Accepted Bid Prices Difference" and "Accepted Bid Volume Difference" compared the selected simulation with itself and always showed 0. They now compare ``simulation`` with ``simulation_comp``.
@@ -32,6 +33,8 @@ Upcoming Release
   - **Consistent clearing in** ``PayAsBidRole``: The accepted volumes are the same as for ``PayAsClearRole``, including the handling of price ties. Accepted supply orders receive their own price, accepted demand orders pay the prices of the supply orders they are matched with (volume-weighted average). This can slightly change the accepted volumes compared to previous versions.
   - **Naive price forecast with elastic demand**: The forecast no longer fails for markets with grid data (non-existing default node ``node0``), and exchanges are no longer ignored if all demand units are elastic.
   - **Positional indexing in** ``FastSeries`` (#958): ``.iloc`` now follows numpy and pandas semantics. ``s.iloc[:0] = x`` overwrote the whole series and now changes nothing, ``s.iloc[::-1]`` and ``s[::-1]`` returned an empty array and now return the series reversed, ``s.iloc[-1]`` raised an ``IndexError`` and now returns the last value, and numpy integers such as ``np.int64(2)`` are accepted as positions. Datetime slices with a negative step, which returned wrong values, now raise a ``ValueError``.
+  - **Fix nodal clearing for units with several bids per product (#873)**: The clearing pivoted the orderbook on unit and start time, so a unit sending more than one bid for the same product raised Index contains duplicate entries, cannot reshape. The market role logged clearing failed, the simulation ran on, and that clearing gave no results. Each bid now gets its own generator in the PyPSA clearing network and its own accepted volume and price.
+
 
 0.7.0 - (11th November 2026)
 ============================
