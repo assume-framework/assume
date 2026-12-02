@@ -1068,3 +1068,57 @@ def test_redispatch_storage_without_bid_is_not_dispatched(
     assert solved, "the redispatch clearing did not run"
     dispatch = solved[-1].storage_units_t.p["storage_S"]
     assert dispatch.abs().max() == pytest.approx(0.0, abs=1e-6)
+
+
+def test_redispatch_storage_has_to_bid_every_product(
+    simple_redispatch_market_config,
+):
+    """
+    The state of charge runs through all snapshots of the clearing, so a storage
+    that bids only some products is rejected with a clear error instead of
+    passing missing limits and prices to the optimisation.
+    """
+    market_config = simple_redispatch_market_config
+    products = four_hour_market(market_config, 2, storage_units_df)
+
+    orderbook = []
+    for start, end, _ in products:
+        orderbook += [
+            unit_bid(start, end, "gen_N", "N", 300.0, 10.0),
+            unit_bid(start, end, "gen_S", "S", 0.0, 100.0),
+            unit_bid(start, end, "dem_S", "S", -300.0, 3000.0, max_power=-1000.0),
+        ]
+    # the storage bids only the second product
+    start, end, _ = products[1]
+    orderbook.append(storage_bid(start, end, 0.0, soc=0.5))
+
+    rmr = RedispatchMarketRole(market_config)
+    with pytest.raises(ValueError, match="did not bid every product"):
+        rmr.clear(orderbook, products)
+
+
+def test_redispatch_storage_without_congestion(simple_redispatch_market_config):
+    """
+    Without congestion no optimisation runs: the storage keeps its schedule and
+    gets no redispatch volume and no payment.
+    """
+    market_config = simple_redispatch_market_config
+    products = four_hour_market(market_config, 2, storage_units_df)
+
+    orderbook = []
+    for start, end, _ in products:
+        orderbook += [
+            unit_bid(start, end, "gen_N", "N", 0.0, 10.0),
+            unit_bid(start, end, "gen_S", "S", 50.0, 100.0),
+            unit_bid(start, end, "dem_S", "S", -100.0, 3000.0, max_power=-1000.0),
+            storage_bid(start, end, 50.0, soc=0.5),
+        ]
+
+    rmr = RedispatchMarketRole(market_config)
+    accepted_orders, rejected_orders, _, _ = rmr.clear(orderbook, products)
+
+    assert not [o for o in accepted_orders if o["unit_id"] == "storage_S"]
+    storage = [o for o in rejected_orders if o["unit_id"] == "storage_S"]
+    assert len(storage) == len(products)
+    assert all(o["accepted_volume"] == 0 for o in storage)
+    assert all(o["accepted_price"] == 0 for o in storage)

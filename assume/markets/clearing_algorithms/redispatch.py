@@ -230,6 +230,17 @@ class RedispatchMarketRole(MarketRole):
                     f"Market '{self.marketconfig.market_id}': every storage bid "
                     "needs 'soc' (see StorageEnergyHeuristicRedispatchStrategy)."
                 )
+            # the state of charge runs through all snapshots, so a storage that
+            # takes part has to bid every product (an idle one with volume 0)
+            n_products = orderbook_df["start_time"].nunique()
+            n_bids = storage_bids.groupby("unit_id")["start_time"].nunique()
+            incomplete = n_bids.index[n_bids < n_products].tolist()
+            if incomplete:
+                raise ValueError(
+                    f"Market '{self.marketconfig.market_id}': storage units "
+                    f"{incomplete} did not bid every product; a storage taking "
+                    "part in redispatch has to bid all of them."
+                )
             soc_pivot = orderbook_df.pivot(
                 index="start_time", columns="unit_id", values="soc"
             ).reset_index(drop=True)
@@ -398,12 +409,13 @@ class RedispatchMarketRole(MarketRole):
             storage_cols = pd.Index([])
         if len(storage_cols) > 0:
             schedule = network.storage_units_t.p_set[storage_cols]
-            storage_volume = (network.storage_units_t.p[storage_cols] - schedule).round(
-                6
-            )
             if network.storage_units_t.p_dispatch.empty:  # no optimisation ran
-                storage_cashflow = 0.0 * storage_volume
+                storage_volume = 0.0 * schedule
+                storage_cashflow = 0.0 * schedule
             else:
+                storage_volume = (
+                    network.storage_units_t.p[storage_cols] - schedule
+                ).round(6)
                 dispatch_change = network.storage_units_t.p_dispatch[
                     storage_cols
                 ] - schedule.clip(lower=0)
