@@ -929,3 +929,23 @@ def test_load_entsoe_accepts_bidding_zones(mock_entsoe_data):
     }
     assert locations["DE_LU"] == COUNTRY_LOCATIONS["DE"]
     assert locations["XX_UNKNOWN"] == (0.0, 0.0)
+
+
+def test_installed_capacity_missing_data_falls_back_to_peak_generation(
+    tmp_path, mock_entsoe_data
+):
+    class NoMatchingDataError(Exception):
+        pass
+
+    _, generation, _ = mock_entsoe_data
+    iface = EntsoeInterface.__new__(EntsoeInterface)
+    iface.client = MagicMock()
+    iface.cache_dir = tmp_path
+    iface.client.query_installed_generation_capacity.side_effect = NoMatchingDataError()
+    capacity = iface.get_installed_capacity(
+        datetime(2024, 1, 1), datetime(2024, 1, 2), "SE_3", use_cache=False
+    )
+    assert capacity.empty
+
+    technologies = EntsoeInterface.aggregate_by_technology(capacity, generation)
+    assert technologies["solar"]["capacity_mw"] == generation["Solar"].max()
