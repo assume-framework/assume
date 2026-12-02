@@ -21,6 +21,8 @@ from assume.scenario.entsoe_helper.fuel_prices import (
     InstratFuelPrices,
 )
 from assume.scenario.entsoe_helper.mappings import (
+    BIDDING_ZONE_LOCATIONS,
+    COUNTRY_LOCATIONS,
     DEFAULT_CO2_PRICE_EUR_T,
     DEFAULT_EFFICIENCIES,
     DEFAULT_STORAGE_ADDITIONAL_COST,
@@ -870,3 +872,60 @@ def test_instrat_download_sorts_descending_data():
             "http://x", datetime(2024, 1, 1), datetime(2024, 1, 2)
         )
     assert df.index.is_monotonic_increasing
+
+
+def test_bidding_zone_locations_are_valid_entsoe_areas():
+    Area = pytest.importorskip("entsoe.mappings").Area
+
+    for key in {*BIDDING_ZONE_LOCATIONS, *COUNTRY_LOCATIONS}:
+        assert key in Area.__members__, key
+
+
+def test_load_entsoe_accepts_bidding_zones(mock_entsoe_data):
+    demand, generation, capacity = mock_entsoe_data
+    mock_interface = MagicMock()
+    mock_interface.get_area_demand.return_value = demand
+    mock_interface.get_area_generation.return_value = generation
+    mock_interface.get_installed_capacity.return_value = capacity
+    mock_interface.aggregate_by_technology.return_value = (
+        EntsoeInterface.aggregate_by_technology(capacity, generation)
+    )
+    world = MagicMock()
+    strategy = {"EOM": "powerplant_energy_naive"}
+    bidding_strategies = {
+        key: strategy
+        for key in ("solar", "wind", "gas", "nuclear", "biomass", "storage")
+    }
+    bidding_strategies["demand"] = {"EOM": "demand_energy_naive"}
+
+    with (
+        patch(
+            "assume.scenario.loader_entsoe.EntsoeInterface",
+            return_value=mock_interface,
+        ),
+        patch(
+            "assume.scenario.loader_entsoe.InstratFuelPrices.get_fuel_prices",
+            return_value={},
+        ),
+    ):
+        load_entsoe(
+            world,
+            "entsoe_test",
+            "zones",
+            datetime(2024, 1, 1),
+            datetime(2024, 1, 2, 23, 0),
+            ["de_lu", "XX_UNKNOWN"],
+            [],
+            bidding_strategies,
+            api_key="test-key",
+        )
+
+    world.add_unit_operator.assert_any_call("demand_DE_LU")
+    world.add_unit_operator.assert_any_call("generation_XX_UNKNOWN")
+    locations = {
+        call.args[3]["node"]: call.args[3]["location"]
+        for call in world.add_unit.call_args_list
+        if call.args[1] == "demand"
+    }
+    assert locations["DE_LU"] == COUNTRY_LOCATIONS["DE"]
+    assert locations["XX_UNKNOWN"] == (0.0, 0.0)
