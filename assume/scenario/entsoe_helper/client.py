@@ -229,9 +229,21 @@ class EntsoeInterface:
         logger.info(f"querying ENTSO-E installed capacity for {area}")
         start_ts = self._to_utc_timestamp(start)
         end_ts = self._to_utc_timestamp(end)
-        capacity = self.client.query_installed_generation_capacity(
-            area, start=start_ts, end=end_ts
-        )
+        try:
+            capacity = self.client.query_installed_generation_capacity(
+                area, start=start_ts, end=end_ts
+            )
+        except Exception as exc:
+            if type(exc).__name__ != "NoMatchingDataError":
+                raise
+            # ENTSO-E does not publish installed capacity for every bidding zone
+            # (e.g. the IT_* and SE_* zones); aggregate_by_technology then falls
+            # back to the observed peak generation per technology
+            logger.warning(
+                f"no installed capacity published for {area} in {start.year}, "
+                "using peak generation as capacity"
+            )
+            return pd.Series(dtype=float)
         if isinstance(capacity, pd.Series):
             capacity = capacity.to_frame().T
         capacity = _flatten_columns(capacity)
