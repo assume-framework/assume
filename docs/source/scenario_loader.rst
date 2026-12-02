@@ -248,6 +248,10 @@ The ``areas`` argument takes ISO country codes (``["DE"]``) or ENTSO-E bidding
 zone names as used by ``entsoe-py`` (``["DE_LU", "DK_1", "DK_2"]``). Each area
 becomes one demand unit operator and one generation unit operator. Units are
 placed at approximate area centroids; unknown areas are placed at ``(0, 0)``.
+ENTSO-E does not publish installed capacity for every bidding zone (for example
+the ``IT_*`` and ``SE_*`` zones). For these, the peak realised generation per
+technology is used as capacity, which underestimates capacity that was not fully
+used in the simulated period.
 
 By default the demand to be served is the actual load. Because generation
 follows the realised profiles, imports and exports are not part of the market
