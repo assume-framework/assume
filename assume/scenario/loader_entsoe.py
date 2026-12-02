@@ -72,8 +72,8 @@ def load_entsoe(
         study_case (str): study case name
         start (datetime): simulation start
         end (datetime): simulation end
-        areas (list[str]): ISO country codes or ENTSO-E bidding-zone area
-            names/EIC codes, e.g. ``"DE, FR"`` or ``"DE_LU, DK_1"``
+        areas (list[str]): ISO country codes or ENTSO-E bidding-zone names as
+            used by entsoe-py, e.g. ``["DE", "FR"]`` or ``["DE_LU", "DK_1"]``
         marketdesign (list[MarketConfig]): market design for the simulation
         bidding_strategies (dict): bidding strategies per fuel or technology key
         timestep (timedelta): simulation time step (e.g. 15 min or 1 h)
@@ -477,7 +477,7 @@ if __name__ == "__main__":
     db_uri = "postgresql://assume:assume@localhost:5432/assume"
     world = World(database_uri=db_uri)
     scenario = "entsoe"
-    areas = os.getenv("ENTSOE_COUNTRIES", "DE_LU, DK_1, DK_2").split(",")
+    areas = os.getenv("ENTSOE_AREAS", "DE_LU, DK_1, DK_2").split(",")
     areas = [area.strip() for area in areas if area.strip()]
     year = int(os.getenv("ENTSOE_YEAR", "2024"))
     study_case = f"{'_'.join(areas)}_{year}"
