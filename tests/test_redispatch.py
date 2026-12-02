@@ -4,7 +4,6 @@
 from datetime import datetime, timedelta
 
 import pandas as pd
-import pypsa
 import pytest
 from dateutil import rrule as rr
 
@@ -1054,6 +1053,8 @@ def test_redispatch_storage_without_bid_is_not_dispatched(
         ]
 
     rmr = RedispatchMarketRole(market_config)
+    import pypsa
+
     # keep the network the clearing optimises (it works on a copy)
     solved = []
     copy = pypsa.Network.copy
