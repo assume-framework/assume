@@ -119,6 +119,11 @@ def add_redispatch_storages(
     ``p_max_pu`` (discharge) and ``p_min_pu`` (charge, negative) stay within
     ``[-1, 1]``.
 
+    The power range starts closed (``p_max_pu = p_min_pu = 0``): only the
+    redispatch clearing opens it, for the storages that sent a bid. A storage
+    without a bid has no schedule, prices or state of charge, so it may not be
+    dispatched.
+
     The per-bus backup generators added by :func:`add_redispatch_generators`
     already cover the storage buses, so no additional backups are added here.
 
@@ -146,8 +151,9 @@ def add_redispatch_storages(
         # technology as carrier, e.g. to decide later which storages may take part
         carrier=storages.get("technology", "storage"),
         p_nom=p_nom,
-        p_max_pu=max_discharge / p_nom,
-        p_min_pu=max_charge / p_nom,
+        # closed until a bid opens it in the redispatch clearing
+        p_max_pu=0.0,
+        p_min_pu=0.0,
         max_hours=capacity * max_soc / p_nom,
         efficiency_store=column("efficiency_charge", 1.0),
         efficiency_dispatch=column("efficiency_discharge", 1.0),

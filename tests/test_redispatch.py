@@ -4,6 +4,7 @@
 from datetime import datetime, timedelta
 
 import pandas as pd
+import pypsa
 import pytest
 from dateutil import rrule as rr
 
@@ -1030,3 +1031,40 @@ def test_redispatch_storage_energy_limit_with_different_durations(
     assert total_by_unit(accepted_orders)["storage_S"] == pytest.approx(
         energy_available, abs=1e-1
     )
+
+
+def test_redispatch_storage_without_bid_is_not_dispatched(
+    simple_redispatch_market_config, monkeypatch
+):
+    """
+    A storage in the grid data that sends no redispatch bid has no schedule, no
+    prices and no SOC from a bid, so the clearing may not use it. Here shifting
+    energy from the cheap first hour to the expensive second hour in the south
+    would pay off, but the storage did not offer anything.
+    """
+    market_config = simple_redispatch_market_config
+    products = four_hour_market(market_config, 2, storage_units_df)
+
+    orderbook = []
+    for (start, end, _), price_s in zip(products, [50.0, 200.0]):
+        orderbook += [
+            unit_bid(start, end, "gen_N", "N", 300.0, 10.0),
+            unit_bid(start, end, "gen_S", "S", 0.0, price_s),
+            unit_bid(start, end, "dem_S", "S", -300.0, 3000.0, max_power=-1000.0),
+        ]
+
+    rmr = RedispatchMarketRole(market_config)
+    # keep the network the clearing optimises (it works on a copy)
+    solved = []
+    copy = pypsa.Network.copy
+
+    def capture(network, *args, **kwargs):
+        solved.append(copy(network, *args, **kwargs))
+        return solved[-1]
+
+    monkeypatch.setattr(pypsa.Network, "copy", capture)
+    rmr.clear(orderbook, products)
+
+    assert solved, "the redispatch clearing did not run"
+    dispatch = solved[-1].storage_units_t.p["storage_S"]
+    assert dispatch.abs().max() == pytest.approx(0.0, abs=1e-6)

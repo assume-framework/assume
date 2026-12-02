@@ -160,12 +160,9 @@ def test_add_redispatch_storages(n_2bus_1line, storages_for_n_2_bus_1line):
     added = n_2bus_1line.storage_units.loc[storages.index]
     assert (added.bus.to_numpy() == storages["node"].to_numpy()).all()
     assert added.p_nom.to_numpy() == pytest.approx(expected_p_nom)
-    assert (added.p_max_pu * added.p_nom).to_numpy() == pytest.approx(
-        storages["max_power_discharge"].to_numpy()
-    )
-    assert (added.p_min_pu * added.p_nom).to_numpy() == pytest.approx(
-        storages["max_power_charge"].to_numpy()
-    )
+    # the power range stays closed until a redispatch bid opens it
+    assert (added.p_max_pu == 0).all()
+    assert (added.p_min_pu == 0).all()
     assert not added.cyclic_state_of_charge.any()
 
     # storage is not modelled with generators, and adds no backups either
