@@ -40,24 +40,114 @@ def test_fillna_does_not_mutate_original(series):
     assert np.isnan(series.data[1])
 
 
-def test_integer_slice_assignment_is_positional(series):
-    """series[2:4] = 7 should only overwrite positions 2 and 3, negative bounds count from the end."""
-    series[2:4] = 7
-    assert list(series.data) == [0, 1, 7, 7, 4, 5]
-    series[-2:] = [40.0, 50.0]
-    assert list(series.data) == [0, 1, 7, 7, 40, 50]
-
-
-def test_integer_slice_read_is_positional(series):
-    """series[1:3] and series[-2:] should slice by position, like python and pandas."""
-    assert list(series[1:3]) == [1, 2]
-    assert list(series[-2:]) == [4, 5]
+def test_integer_slice_is_rejected(series):
+    """[] slices take datetimes only; positional slicing goes through iloc."""
+    with pytest.raises(TypeError):
+        _ = series[1:3]
+    with pytest.raises(TypeError):
+        series[-2:] = 0
 
 
 def test_string_slice_read_is_rejected(series):
     """String slices are not supported; [] slices take datetimes only."""
     with pytest.raises(TypeError):
         _ = series["2024-01-01 01:00":"2024-01-01 02:00"]
+
+
+ILOC_SLICES = [
+    slice(None, 0),  # [:0] is empty, 0 must not be read as "no bound"
+    slice(0, 0),
+    slice(2, 4),
+    slice(-2, None),
+    slice(-10, 2),  # bounds are clipped like in python
+    slice(2, 100),
+    slice(None, None, 2),
+    slice(None, None, -1),  # reversed
+    slice(4, 1, -1),
+    slice(np.int64(1), np.int64(3)),
+]
+
+
+@pytest.mark.parametrize("key", ILOC_SLICES, ids=str)
+def test_iloc_slice_read_matches_pandas(series, key):
+    """iloc slices should select the same positions as pandas iloc."""
+    expected = pd.Series(np.arange(6.0)).iloc[key]
+    assert list(series.iloc[key]) == list(expected)
+
+
+@pytest.mark.parametrize("key", ILOC_SLICES, ids=str)
+def test_iloc_slice_assignment_matches_pandas(series, key):
+    """iloc slice assignment should only overwrite the selected positions."""
+    expected = pd.Series(np.arange(6.0))
+    expected.iloc[key] = 9
+    series.iloc[key] = 9
+    assert list(series.data) == list(expected)
+
+
+def test_iloc_slice_assignment_rejects_wrong_length(series):
+    """Assigning a list of the wrong length to an iloc slice should raise."""
+    with pytest.raises(ValueError):
+        series.iloc[0:3] = [1.0, 2.0]
+
+
+@pytest.mark.parametrize("accessor", ["iloc", "iat"])
+@pytest.mark.parametrize("position", [0, 2, -1, -6, np.int64(2), np.int64(-1)])
+def test_positional_scalar_access(series, accessor, position):
+    """iloc and iat take python and numpy integers, negative ones count from the end."""
+    indexer = getattr(series, accessor)
+    assert indexer[position] == pd.Series(np.arange(6.0)).iloc[position]
+    indexer[position] = 9
+    assert series.data[position] == 9
+
+
+@pytest.mark.parametrize("accessor", ["iloc", "iat"])
+@pytest.mark.parametrize("position", [6, -7])
+def test_positional_scalar_out_of_bounds(series, accessor, position):
+    """Positions outside the series should raise IndexError for reads and writes."""
+    indexer = getattr(series, accessor)
+    with pytest.raises(IndexError):
+        _ = indexer[position]
+    with pytest.raises(IndexError):
+        indexer[position] = 9
+
+
+@pytest.mark.parametrize("accessor", ["iloc", "iat"])
+def test_positional_access_rejects_labels(series, accessor):
+    """iloc and iat are positional only, a datetime key should raise TypeError."""
+    with pytest.raises(TypeError):
+        _ = getattr(series, accessor)[t0]
+
+
+def test_reversed_full_slice(series):
+    """s[::-1] should return the series reversed, like in pandas."""
+    assert list(series[::-1]) == [5, 4, 3, 2, 1, 0]
+    series[::-1] = [10, 11, 12, 13, 14, 15]
+    assert list(series.data) == [15, 14, 13, 12, 11, 10]
+
+
+def test_datetime_slice_with_negative_step_is_rejected(series):
+    """Datetime bounds with a negative step are not supported and should raise."""
+    with pytest.raises(ValueError):
+        _ = series[t0 + 4 * H : t0 + H : -1]
+
+
+@pytest.mark.parametrize("accessor", ["loc", "at"])
+def test_label_access_matches_getitem(series, accessor):
+    """loc and at should read and write single datetimes like []."""
+    indexer = getattr(series, accessor)
+    assert indexer[t0 + 2 * H] == series[t0 + 2 * H] == 2
+    indexer[t0 + 2 * H] = 9
+    assert series[t0 + 2 * H] == 9
+
+
+def test_getitem_misaligned_and_out_of_range_dates(series):
+    """Single datetimes must lie on the index grid and inside the range."""
+    with pytest.raises(KeyError):
+        _ = series[t0 + H / 2]
+    with pytest.raises(KeyError):
+        _ = series[t0 + 6 * H]
+    with pytest.raises(KeyError):
+        series[t0 - H] = 1
 
 
 def test_scalar_assignment_with_full_list_key(series):
@@ -181,8 +271,8 @@ def test_create_date_range():
     new = fs.loc[start:new_end][::-1]
     assert new[0] == 33
     fs.data
-    fs.index._get_idx_from_date(start)
-    fs.index._get_idx_from_date(new_end)
+    fs.index.get_idx_from_date(start)
+    fs.index.get_idx_from_date(new_end)
     fs.data[0:4]
 
 
