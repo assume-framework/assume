@@ -21,6 +21,10 @@ class FastIndex:
     This class manages a range of datetime objects with a specified frequency,
     providing efficient indexing, slicing (both integer and datetime-based),
     and membership checking with alignment tolerance.
+
+    Like ``pd.DatetimeIndex``, the index accepts positional and datetime slices. A
+    ``FastSeries`` only takes datetime slices in ``[]``, positional slicing goes through
+    ``FastSeries.iloc``.
     """
 
     def __init__(
@@ -83,15 +87,16 @@ class FastIndex:
         Retrieve datetime(s) based on the specified index or slice.
 
         Parameters:
-            item (int | slice): Index or slice to retrieve. Slices can use integers or datetime values.
+            item (int | slice): Index or slice to retrieve. Slices can use integer positions or
+                datetime values; datetime bounds are inclusive and clipped to the index range.
 
         Returns:
-            datetime | FastIndex: A single datetime object or a new FastIndex for the sliced range.
+            datetime | list[datetime]: A single datetime, or the list of datetimes in the sliced
+            range (empty if the slice selects nothing).
 
         Raises:
             IndexError: If an integer index is out of range.
             TypeError: If `item` is not an integer or slice.
-            ValueError: If slicing results in an empty range.
         """
         if self._date_list is None:
             self.get_date_list()
