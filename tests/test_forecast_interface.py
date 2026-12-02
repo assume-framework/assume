@@ -687,6 +687,34 @@ def test_naive_forecast__pay_as_bid(index, shared_FastIndex):
     assert np.allclose(pay_as_bid, (100 * 10 + 20 * 50) / 120)
 
 
+@pytest.mark.parametrize("mechanism", ["pay_as_clear", "pay_as_bid"])
+def test_naive_forecast__no_trade(index, shared_FastIndex, mechanism):
+    """
+    If nothing is traded, the forecast uses the price of the next MWh like the market clearing
+    (see the no_trade tests in test_clearing_edge_cases.py):
+        - supply too expensive: gen1 (200€) and gen2 (400€) against dem1 (100MW, 100€),
+          the cheapest supply sets the price of 200€,
+        - no supply: dem1 (100MW, 3000€), the highest willingness to pay sets the price of 3000€,
+        - no demand: gen1 (20€) and gen2 (50€), the cheapest supply sets the price of 20€.
+    """
+    market_config = MarketConfig(market_id="EOM", market_mechanism=mechanism)
+
+    supply_too_expensive = (
+        *_naive_plants(shared_FastIndex, (200, 400)),
+        _naive_inelastic_demand(index, shared_FastIndex, 100.0, price=100),
+    )
+    no_supply = (_naive_inelastic_demand(index, shared_FastIndex, 100.0, price=3000),)
+    no_demand = _naive_plants(shared_FastIndex, (20, 50))
+
+    for units, expected in (
+        (supply_too_expensive, 200),
+        (no_supply, 3000),
+        (no_demand, 20),
+    ):
+        price = calculate_naive_price(shared_FastIndex, units, market_config)
+        assert list(price) == [expected] * len(index)
+
+
 def test_naive_forecast__elastic_demand_and_exchange(index, shared_FastIndex):
     """
     Create units with constant volumes and prices, without any inelastic demand:

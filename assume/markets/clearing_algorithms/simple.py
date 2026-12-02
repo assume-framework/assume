@@ -15,13 +15,20 @@ from assume.markets.base_market import MarketRole
 logger = logging.getLogger(__name__)
 
 
-def calculate_meta(accepted_supply_orders, accepted_demand_orders, product):
+def calculate_meta(
+    accepted_supply_orders, accepted_demand_orders, product, clear_price=0
+):
+    """
+    Calculates the clearing meta data of a product. Without accepted supply, nothing is traded
+    and the clearing price (the price of the next MWh, see :func:`clear_merit_order`) is used.
+    """
     supply_volume = sum(map(itemgetter("accepted_volume"), accepted_supply_orders))
     demand_volume = -sum(map(itemgetter("accepted_volume"), accepted_demand_orders))
-    prices = list(map(itemgetter("accepted_price"), accepted_supply_orders)) or [0]
-    # can also be self.marketconfig.maximum_bid..?
+    prices = list(map(itemgetter("accepted_price"), accepted_supply_orders)) or [
+        clear_price
+    ]
     duration_hours = (product[1] - product[0]) / timedelta(hours=1)
-    avg_price = 0
+    avg_price = clear_price
     if supply_volume:
         weighted_price = [
             order["accepted_volume"] * order["accepted_price"]
@@ -59,7 +66,11 @@ def clear_merit_order(
 
     The last accepted supply bid sets the clearing price. Only if the first demand bid which is
     not fully served would pay more than that, e.g. during supply scarcity, this demand bid sets
-    the price. If nothing is traded, the price is 0.
+    the price.
+
+    If nothing is traded, the price of the next MWh sets the price, like in optimization-based
+    clearings: the cheapest supply bid, or the highest demand bid if there is no supply at all
+    (scarcity). Without any bids, the price is 0.
 
     While matching, the cost of the supply volume each demand bid is matched with is summed up,
     i.e. what the demand bid pays under pay-as-bid.
@@ -159,9 +170,16 @@ def _match_sorted_bids(
     # served, so it is the marginal bid and sets the price, which happens during supply scarcity
     # or if the next supply bid is too expensive (vertical overlap)
     # else: all demand is served or demand bid j would not pay the last accepted supply price,
-    # so the last accepted supply bid sets the price (0 if nothing is traded)
-    if j < n_demand and (i > 0 or j > 0):
-        clear_price = max(clear_price, demand_price[j])
+    # so the last accepted supply bid sets the price
+    if i > 0 or j > 0:
+        if j < n_demand:
+            clear_price = max(clear_price, demand_price[j])
+    # nothing is traded: the price of the next MWh, i.e. the cheapest supply bid,
+    # without any supply the highest demand bid (scarcity)
+    elif n_supply:
+        clear_price = supply_price[0]
+    elif n_demand:
+        clear_price = demand_price[0]
 
     supply_accepted = [v - left for v, left in zip(supply_volume, supply_left)]
     demand_accepted = [v - left for v, left in zip(demand_volume, demand_left)]
@@ -196,6 +214,7 @@ class PayAsClearRole(MarketRole):
         for product, product_orders in groupby(orderbook, market_getter):
             product_orders = list(product_orders)
             if product not in market_products:
+                rejected_orders.extend(product_orders)
                 # logger.debug(f'found unwanted bids for {product} should be {market_products}')
                 continue
 
@@ -235,6 +254,7 @@ class PayAsClearRole(MarketRole):
                     accepted_supply_orders,
                     accepted_demand_orders,
                     product,
+                    clear_price,
                 )
             )
 
@@ -286,12 +306,14 @@ class PayAsBidRole(MarketRole):
             demand = volumes < 0
             # volume 0 is ignored/invalid
 
-            _, supply_accepted, demand_accepted, demand_cost = clear_merit_order(
-                supply_price=prices[supply],
-                supply_volume=volumes[supply],
-                demand_price=prices[demand],
-                demand_volume=-volumes[demand],
-                rng=np.random,
+            clear_price, supply_accepted, demand_accepted, demand_cost = (
+                clear_merit_order(
+                    supply_price=prices[supply],
+                    supply_volume=volumes[supply],
+                    demand_price=prices[demand],
+                    demand_volume=-volumes[demand],
+                    rng=np.random,
+                )
             )
             accepted_volumes = np.zeros(len(product_orders))
             accepted_volumes[supply] = supply_accepted
@@ -333,6 +355,7 @@ class PayAsBidRole(MarketRole):
                     accepted_supply_orders,
                     accepted_demand_orders,
                     product,
+                    clear_price,
                 )
             )
 

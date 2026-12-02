@@ -324,11 +324,27 @@ def test_clear_merit_order_on_arrays():
     assert accepted_supply.tolist() == [0, 100, 100, 50, 0]
     assert accepted_demand.tolist() == [250]
 
-    # empty sides: no trade
-    price, accepted_supply, accepted_demand, _ = clear_merit_order([], [], [10], [100])
-    assert price == 0
+    # no trade: the price of the next MWh sets the price
+    # no supply: the highest demand bid (scarcity)
+    price, accepted_supply, accepted_demand, _ = clear_merit_order(
+        [], [], [10, 3000], [100, 100]
+    )
+    assert price == 3000
     assert len(accepted_supply) == 0
+    assert accepted_demand.tolist() == [0, 0]
+    # supply too expensive: the cheapest supply bid
+    price, accepted_supply, accepted_demand, _ = clear_merit_order(
+        [400, 200], [100, 100], [100], [100]
+    )
+    assert price == 200
+    assert accepted_supply.tolist() == [0, 0]
     assert accepted_demand.tolist() == [0]
+    # no demand: the cheapest supply bid, bids with volume 0 are ignored
+    price, _, _, _ = clear_merit_order([10, 20, 50], [0, 100, 100], [], [])
+    assert price == 20
+    # no bids at all
+    price, _, _, _ = clear_merit_order([], [], [], [])
+    assert price == 0
 
 
 def test_clear_merit_order_random_ties_are_seedable():
@@ -346,3 +362,31 @@ def test_clear_merit_order_random_ties_are_seedable():
     outcomes = {clear(seed) for seed in range(20)}
     assert len(outcomes) > 1
     assert all(sum(outcome) == 150 for outcome in outcomes)
+
+
+@pytest.mark.parametrize("role", [PayAsClearRole, PayAsBidRole])
+def test_orders_for_unwanted_products_are_rejected(role):
+    """Orders for products which are not cleared must be returned as rejected, not dropped."""
+    start = datetime(2005, 6, 1)
+    wanted = (start, start + timedelta(hours=1), None)
+    unwanted = (start + timedelta(hours=1), start + timedelta(hours=2), None)
+
+    def order(product, price, volume):
+        return {
+            "start_time": product[0],
+            "end_time": product[1],
+            "only_hours": product[2],
+            "price": price,
+            "volume": volume,
+        }
+
+    unwanted_order = order(unwanted, 10, 100)
+    orderbook = [order(wanted, 10, 100), order(wanted, 50, -100), unwanted_order]
+
+    accepted, rejected, meta, _ = role(simple_dayahead_auction_config).clear(
+        orderbook, [wanted]
+    )
+
+    assert len(accepted) == 2
+    assert rejected == [unwanted_order]
+    assert len(meta) == 1

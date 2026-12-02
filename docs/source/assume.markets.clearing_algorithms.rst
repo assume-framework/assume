@@ -17,6 +17,8 @@ Merit-Order Kernel
 ^^^^^^^^^^^^^^^^^^
 Both simple clearing algorithms and the naive price forecast use this function, which clears a single product on numpy arrays of bid prices and volumes. It can also be used directly.
 
+If nothing is traded, the price of the next MWh sets the price: the cheapest supply bid, or the highest demand bid if there is no supply at all (scarcity). This matches the prices of the optimization-based ``complex_clearing``. Rejected orders receive this price as well, which learning strategies use for their opportunity cost.
+
 .. autofunction:: assume.markets.clearing_algorithms.simple.clear_merit_order
 
 Pay-as-Bid

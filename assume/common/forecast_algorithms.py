@@ -172,8 +172,13 @@ def calculate_naive_price(
           which are the same for every timestep.
 
     For ``pay_as_bid`` the forecast price is the volume-weighted average price of the accepted
-    supply, otherwise the clearing price. If nothing is traded, the highest willingness to pay
-    sets the price. Without any demand, the cheapest supply sets the price.
+    supply, otherwise the clearing price.
+
+    If nothing is traded, the price of the next MWh sets the price, like in the market clearing:
+        - if all supply is more expensive than the demand or there is no demand at all,
+          the cheapest supply sets the price,
+        - if there is no supply at all, the highest willingness to pay sets the price (scarcity),
+        - without any bids, the price is 0.
     """
     if config.market_mechanism not in ("pay_as_clear", "pay_as_bid"):
         log.info(
@@ -245,25 +250,16 @@ def calculate_naive_price(
     pay_as_bid = config.market_mechanism == "pay_as_bid"
     prices = np.zeros(n)
     for t in range(n):
-        offered = supply_volume[t] > 0
-        demanded = demand_volume[t] > 0
-        if not demanded.any():
-            # without demand (e.g. imports exceed the demand) the cheapest supply sets the price
-            prices[t] = supply_price[t][offered].min() if offered.any() else 0.0
-            continue
-
-        clear_price, supply_accepted, demand_accepted, _ = clear_merit_order(
+        clear_price, supply_accepted, _, _ = clear_merit_order(
             supply_price[t],
             supply_volume[t],
             demand_price[t],
             demand_volume[t],
         )
-        if not demand_accepted.any():
-            # no supply is cheaper than the willingness to pay, so nothing is traded
-            prices[t] = demand_price[t][demanded].max()
-        elif pay_as_bid:
+        if pay_as_bid and supply_accepted.any():
             prices[t] = supply_accepted @ supply_price[t] / supply_accepted.sum()
         else:
+            # if nothing is traded, the clearing price is the price of the next MWh
             prices[t] = clear_price
 
     return pd.Series(prices, index=index)

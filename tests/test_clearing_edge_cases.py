@@ -11,6 +11,7 @@ from assume.common.market_objects import MarketConfig, MarketProduct
 from assume.common.utils import get_available_products
 from assume.markets.clearing_algorithms import (
     ComplexClearingRole,
+    PayAsBidRole,
     PayAsClearRole,
 )
 
@@ -49,6 +50,9 @@ complex_dayahead_auction_config = MarketConfig(
     price_unit="€/MW",
     market_mechanism="complex_clearing",
 )
+
+pay_as_bid_dayahead_auction_config = copy.copy(simple_dayahead_auction_config)
+pay_as_bid_dayahead_auction_config.market_mechanism = "pay_as_bid"
 
 
 def test_supply_and_demand_curves_horizontal_overlap():
@@ -461,3 +465,160 @@ def test_supply_and_demand_no_overlap_and_volume_at_supply_and_demand_curve_step
     assert meta[0]["supply_volume"] == 100
     assert meta[0]["demand_volume"] == 100
     assert meta[0]["price"] == 10
+
+
+def test_supply_and_demand_curves_no_trade_supply_too_expensive():
+    """
+    Create Orderbook with constant order volumes and prices:
+        - dem1: volume = -100, price = 100
+        - gen1: volume = 100, price = 200
+    All supply is more expensive than the demand, so nothing is traded.
+    SimpleClearing (pay as clear and pay as bid) reports 200€, the price of the next MWh,
+    ComplexClearing reports 200€ too.
+    (Any price between 100€ and 200€ is correct in reality, the solver returns 200€.)
+
+    NOTE: Rejected orders receive the price of the next MWh in SimpleClearing, which learning
+    strategies use for their opportunity cost (ComplexClearing sets the accepted_price of
+    rejected orders to 0, PayAsBidRole receives it from the market results in the base market).
+    Changing the price without trade changes the rewards and observations of learning
+    strategies in setups where no trade happens, so this should only be changed deliberately.
+    """
+    next_opening = simple_dayahead_auction_config.opening_hours.after(
+        datetime(2005, 6, 1)
+    )
+    products = get_available_products(
+        simple_dayahead_auction_config.market_products, next_opening
+    )
+    assert len(products) == 1
+
+    orderbook = extend_orderbook(products, -100, 100)
+    orderbook = extend_orderbook(products, 100, 200, orderbook)
+
+    orderbook_pab = copy.deepcopy(orderbook)
+    orderbook_complex = copy.deepcopy(orderbook)
+
+    mr_simple_pac = PayAsClearRole(simple_dayahead_auction_config)
+    mr_simple_pab = PayAsBidRole(pay_as_bid_dayahead_auction_config)
+    mr_complex_pac = ComplexClearingRole(complex_dayahead_auction_config)
+
+    accepted, rejected, meta, flows = mr_simple_pac.clear(orderbook, products)
+    assert len(accepted) == 0
+    assert len(rejected) == 2
+    assert meta[0]["demand_volume"] == 0
+    assert meta[0]["price"] == 200  # cheapest supply bid sets price
+    assert meta[0]["min_price"] == meta[0]["max_price"] == 200
+    assert all(order["accepted_price"] == 200 for order in rejected)
+
+    accepted, rejected, meta, flows = mr_simple_pab.clear(orderbook_pab, products)
+    assert len(accepted) == 0
+    assert len(rejected) == 2
+    assert meta[0]["demand_volume"] == 0
+    assert meta[0]["price"] == 200
+    assert meta[0]["min_price"] == meta[0]["max_price"] == 200
+
+    accepted, rejected, meta, flows = mr_complex_pac.clear(orderbook_complex, products)
+    assert len(accepted) == 0
+    assert len(rejected) == 2
+    assert meta[0]["demand_volume"] == 0
+    assert meta[0]["price"] == 200
+    assert all(order["accepted_price"] == 0 for order in rejected)
+
+
+def test_supply_and_demand_curves_no_trade_without_supply():
+    """
+    Create Orderbook with constant order volumes and prices:
+        - dem1: volume = -100, price = 3000
+    There is no supply at all, so nothing is traded.
+    SimpleClearing (pay as clear and pay as bid) reports 3000€, the highest willingness to pay
+    (scarcity), ComplexClearing reports 3000€ too.
+    See the NOTE of test_supply_and_demand_curves_no_trade_supply_too_expensive.
+    """
+    next_opening = simple_dayahead_auction_config.opening_hours.after(
+        datetime(2005, 6, 1)
+    )
+    products = get_available_products(
+        simple_dayahead_auction_config.market_products, next_opening
+    )
+    assert len(products) == 1
+
+    orderbook = extend_orderbook(products, -100, 3000)
+
+    orderbook_pab = copy.deepcopy(orderbook)
+    orderbook_complex = copy.deepcopy(orderbook)
+
+    mr_simple_pac = PayAsClearRole(simple_dayahead_auction_config)
+    mr_simple_pab = PayAsBidRole(pay_as_bid_dayahead_auction_config)
+    mr_complex_pac = ComplexClearingRole(complex_dayahead_auction_config)
+
+    accepted, rejected, meta, flows = mr_simple_pac.clear(orderbook, products)
+    assert len(accepted) == 0
+    assert len(rejected) == 1
+    assert meta[0]["demand_volume"] == 0
+    assert meta[0]["price"] == 3000  # highest demand bid sets price
+    assert meta[0]["min_price"] == meta[0]["max_price"] == 3000
+    assert all(order["accepted_price"] == 3000 for order in rejected)
+
+    accepted, rejected, meta, flows = mr_simple_pab.clear(orderbook_pab, products)
+    assert len(accepted) == 0
+    assert len(rejected) == 1
+    assert meta[0]["demand_volume"] == 0
+    assert meta[0]["price"] == 3000
+    assert meta[0]["min_price"] == meta[0]["max_price"] == 3000
+
+    accepted, rejected, meta, flows = mr_complex_pac.clear(orderbook_complex, products)
+    assert len(accepted) == 0
+    assert len(rejected) == 1
+    assert meta[0]["demand_volume"] == 0
+    assert meta[0]["price"] == 3000
+    assert all(order["accepted_price"] == 0 for order in rejected)
+
+
+def test_supply_and_demand_curves_no_trade_without_demand():
+    """
+    Create Orderbook with constant order volumes and prices:
+        - gen1: volume = 100, price = 20
+        - gen2: volume = 100, price = 50
+    There is no demand at all, so nothing is traded.
+    SimpleClearing (pay as clear and pay as bid) reports 20€, the price of the next MWh,
+    ComplexClearing reports 20€ too.
+    See the NOTE of test_supply_and_demand_curves_no_trade_supply_too_expensive.
+    """
+    next_opening = simple_dayahead_auction_config.opening_hours.after(
+        datetime(2005, 6, 1)
+    )
+    products = get_available_products(
+        simple_dayahead_auction_config.market_products, next_opening
+    )
+    assert len(products) == 1
+
+    orderbook = extend_orderbook(products, 100, 20)
+    orderbook = extend_orderbook(products, 100, 50, orderbook)
+
+    orderbook_pab = copy.deepcopy(orderbook)
+    orderbook_complex = copy.deepcopy(orderbook)
+
+    mr_simple_pac = PayAsClearRole(simple_dayahead_auction_config)
+    mr_simple_pab = PayAsBidRole(pay_as_bid_dayahead_auction_config)
+    mr_complex_pac = ComplexClearingRole(complex_dayahead_auction_config)
+
+    accepted, rejected, meta, flows = mr_simple_pac.clear(orderbook, products)
+    assert len(accepted) == 0
+    assert len(rejected) == 2
+    assert meta[0]["supply_volume"] == 0
+    assert meta[0]["price"] == 20  # cheapest supply bid sets price
+    assert meta[0]["min_price"] == meta[0]["max_price"] == 20
+    assert all(order["accepted_price"] == 20 for order in rejected)
+
+    accepted, rejected, meta, flows = mr_simple_pab.clear(orderbook_pab, products)
+    assert len(accepted) == 0
+    assert len(rejected) == 2
+    assert meta[0]["supply_volume"] == 0
+    assert meta[0]["price"] == 20
+    assert meta[0]["min_price"] == meta[0]["max_price"] == 20
+
+    accepted, rejected, meta, flows = mr_complex_pac.clear(orderbook_complex, products)
+    assert len(accepted) == 0
+    assert len(rejected) == 2
+    assert meta[0]["supply_volume"] == 0
+    assert meta[0]["price"] == 20
+    assert all(order["accepted_price"] == 0 for order in rejected)
