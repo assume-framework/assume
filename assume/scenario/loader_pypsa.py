@@ -42,7 +42,11 @@ def load_pypsa(
         marketdesign (list[MarketConfig]): description of the market design which will be used with the scenario
     """
     index = network.snapshots
-    index.freq = index.inferred_freq
+    if index.freq is None:
+        raise ValueError(
+            "PyPSA network snapshots have no frequency set. This may be caused by "
+            "missing frequency metadata; restore snapshots.freq before loading."
+        )
     start = index[0]
     end = index[-1]
     simulation_id = f"{scenario}_{study_case}"
@@ -100,6 +104,8 @@ def load_pypsa(
             * max_power
             / (pd.Timedelta(index.freq).total_seconds() / 60)
         )
+        # Known limitation: a zero ramp in PyPSA means no ramping allowed, while a zero ramp in ASSUME gets translated to None in PowerPlant and means no ramping limit.
+        # A nan in PyPSA means no ramping limit and correctly gets translated to None in PowerPlant as well.
         ramp_up = None if pd.isna(ramp_up) else ramp_up
         ramp_down = None if pd.isna(ramp_down) else ramp_down
         min_operating_time = (generator.min_up_time or 1) * (
