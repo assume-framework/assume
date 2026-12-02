@@ -261,10 +261,14 @@ def calculate_network_meta(network, product: MarketProduct, i: int):
         if len(storages_connected_to_bus) > 0 and not network.storage_units_t.p.empty:
             storage_redispatch = (
                 network.storage_units_t.p.reindex(
-                    columns=storages_connected_to_bus, fill_value=0.0
+                    index=network.snapshots,
+                    columns=storages_connected_to_bus,
+                    fill_value=0.0,
                 ).iloc[i]
                 - network.storage_units_t.p_set.reindex(
-                    columns=storages_connected_to_bus, fill_value=0.0
+                    index=network.snapshots,
+                    columns=storages_connected_to_bus,
+                    fill_value=0.0,
                 ).iloc[i]
             )
             dispatch_for_bus = pd.concat(

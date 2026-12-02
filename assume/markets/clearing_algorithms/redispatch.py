@@ -267,11 +267,18 @@ class RedispatchMarketRole(MarketRole):
             schedule = p_set[storage_cols].fillna(0.0)
             storage_p_nom = redispatch_network.storage_units.loc[storage_cols, "p_nom"]
             redispatch_network.storage_units_t.p_set = schedule
+            # the bid's power range, within the storage's limits from the grid data
+            max_discharge = storage_units.loc[storage_cols, "max_power_discharge"]
+            max_charge = storage_units.loc[storage_cols, "max_power_charge"]
             redispatch_network.storage_units_t.p_max_pu = (
-                max_power_pivot[storage_cols].div(storage_p_nom).clip(lower=0)
+                max_power_pivot[storage_cols]
+                .clip(lower=0, upper=max_discharge, axis=1)
+                .div(storage_p_nom)
             )
             redispatch_network.storage_units_t.p_min_pu = (
-                min_power_pivot[storage_cols].div(storage_p_nom).clip(upper=0)
+                min_power_pivot[storage_cols]
+                .clip(lower=max_charge, upper=0, axis=1)
+                .div(storage_p_nom)
             )
 
             capacity = storage_units.loc[storage_cols, "capacity"]

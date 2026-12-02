@@ -1123,3 +1123,31 @@ def test_redispatch_storage_without_congestion(simple_redispatch_market_config):
     assert len(storage) == len(products)
     assert all(o["accepted_volume"] == 0 for o in storage)
     assert all(o["accepted_price"] == 0 for o in storage)
+
+
+def test_redispatch_storage_stays_within_its_grid_data_limits(
+    simple_redispatch_market_config,
+):
+    """
+    A bid's power range is capped to the storage's limits from the grid data. The
+    south needs 200 MW upward; the storage bids 500 MW of discharge but can only
+    discharge 150 MW (grid data), so the expensive generator covers the rest.
+    """
+    market_config = simple_redispatch_market_config
+    storages = storage_units_df.assign(max_power_discharge=150.0)
+    products = four_hour_market(market_config, 1, storages)
+
+    start, end, _ = products[0]
+    orderbook = [
+        unit_bid(start, end, "gen_N", "N", 300.0, 10.0),
+        unit_bid(start, end, "gen_S", "S", 0.0, 100.0),
+        unit_bid(start, end, "dem_S", "S", -300.0, 3000.0, max_power=-1000.0),
+        storage_bid(start, end, 0.0, max_power=500.0),
+    ]
+
+    rmr = RedispatchMarketRole(market_config)
+    accepted_orders, _, _, _ = rmr.clear(orderbook, products)
+    volume = total_by_unit(accepted_orders)
+
+    assert volume["storage_S"] == pytest.approx(150.0, abs=1e-1)
+    assert volume["gen_S"] == pytest.approx(50.0, abs=1e-1)
