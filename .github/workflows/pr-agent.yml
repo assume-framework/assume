@@ -40,15 +40,11 @@ jobs:
           pr_description.collapsible_file_list: "adaptive"
 
           pr_reviewer.publish_output_no_suggestions: "false"
-          pr_reviewer.publish_description_as_comment: "true"
           pr_reviewer.enable_intro_text: "false"
           pr_reviewer.require_tests_review: "false"
           pr_reviewer.enable_review_labels_effort: "false"
           pr_reviewer.enable_review_labels_security: "true"
           pr_reviewer.final_update_message: "false"
 
-          pr_code_suggestions.persistent_comment: "true"
-
           github_action_config.pr_actions: '["opened", "reopened", "synchronize", "ready_for_review"]'
           github_action_config.auto_review: "true"
-          github_action_config.auto_improve: "true"
