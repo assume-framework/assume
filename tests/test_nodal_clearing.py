@@ -624,15 +624,23 @@ def test_nodal_clearing_multiple_bids_over_two_hours():
     }
     # hour 0: 100 at 20 and 60 at 30 are below the second demand bid of 50,
     # the 140 MW at 90 are not, so 160 MW of the 200 MW asked for are served
-    assert math.isclose(accepted_volumes[f"gen_cheap_{products[0][0]}"], 100, abs_tol=eps)
+    assert math.isclose(
+        accepted_volumes[f"gen_cheap_{products[0][0]}"], 100, abs_tol=eps
+    )
     assert math.isclose(accepted_volumes["gen_multi_h0_cheap"], 60, abs_tol=eps)
     assert math.isclose(accepted_volumes["gen_multi_h0_dear"], 0, abs_tol=eps)
     assert math.isclose(accepted_volumes["dem_h0_high"], -100, abs_tol=eps)
     assert math.isclose(accepted_volumes["dem_h0_low"], -60, abs_tol=eps)
     # hour 1: 150 MW of demand, gen_multi is marginal with its single bid
-    assert math.isclose(accepted_volumes[f"gen_cheap_{products[1][0]}"], 100, abs_tol=eps)
-    assert math.isclose(accepted_volumes[f"gen_multi_{products[1][0]}"], 50, abs_tol=eps)
-    assert math.isclose(accepted_volumes[f"dem_elastic_{products[1][0]}"], -150, abs_tol=eps)
+    assert math.isclose(
+        accepted_volumes[f"gen_cheap_{products[1][0]}"], 100, abs_tol=eps
+    )
+    assert math.isclose(
+        accepted_volumes[f"gen_multi_{products[1][0]}"], 50, abs_tol=eps
+    )
+    assert math.isclose(
+        accepted_volumes[f"dem_elastic_{products[1][0]}"], -150, abs_tol=eps
+    )
 
     prices = {(m["node"], m["product_start"]): m["price"] for m in meta}
     # hour 0 is set by the partly served demand bid, hour 1 by gen_multi
