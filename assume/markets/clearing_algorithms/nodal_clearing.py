@@ -296,8 +296,8 @@ class NodalClearingRole(MarketRole):
                 p_max_pu=parents["p_max_pu"].values,
             )
 
-        def bid_generators(unit_idx: pd.Index) -> pd.Index:
-            """Gives the generators of these units and those of their extra bids."""
+        def bidding_units(unit_idx: pd.Index) -> pd.Index:
+            """Gives the unit ids of these units and those of their extra bids."""
             extra = extra_bids.loc[extra_bids["unit_id"].isin(unit_idx), "gen_id"]
             return unit_idx.append(pd.Index(extra))
 
@@ -311,13 +311,13 @@ class NodalClearingRole(MarketRole):
 
         # Update p_max_pu for all units based on their bids in the actual snapshots
         # generators
-        gen_idx = bid_generators(self.grid_data["generators"].index)
+        gen_idx = bidding_units(self.grid_data["generators"].index)
         n.generators_t.p_max_pu.loc[snapshots, gen_idx] = (
             volume_pivot[gen_idx] / n.generators.loc[gen_idx, "p_nom"].values
         )
         n.generators_t.marginal_cost.loc[snapshots, gen_idx] = price_pivot[gen_idx]
         # demand
-        demand_idx = bid_generators(self.grid_data["loads"].index)
+        demand_idx = bidding_units(self.grid_data["loads"].index)
         n.generators_t.p_min_pu.loc[snapshots, demand_idx] = (
             volume_pivot[demand_idx] / n.generators.loc[demand_idx, "p_nom"].values
         )
@@ -327,7 +327,7 @@ class NodalClearingRole(MarketRole):
 
         # storage
         if self.grid_data.get("storage_units") is not None:
-            storage_idx = bid_generators(self.grid_data["storage_units"].index)
+            storage_idx = bidding_units(self.grid_data["storage_units"].index)
             # discharging (positive bids)
             n.generators_t.p_max_pu.loc[snapshots, storage_idx] = (
                 volume_pivot[storage_idx].clip(lower=0).fillna(0)
