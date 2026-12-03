@@ -1183,7 +1183,7 @@ def test_redispatch_bid_power_range_around_da_schedule(
     assert bid["volume"] == pytest.approx(da_volume)
     assert bid["max_power"] - bid["volume"] == pytest.approx(expected_up)
     assert bid["volume"] - bid["min_power"] == pytest.approx(expected_down)
-    assert bid["soc"] == pytest.approx(initial_soc)
+    assert bid["initial_soc"] == pytest.approx(initial_soc)
 
 
 def test_soc_follows_da_plus_redispatch():

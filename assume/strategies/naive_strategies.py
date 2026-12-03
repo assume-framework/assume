@@ -398,23 +398,20 @@ class StorageEnergyHeuristicRedispatchStrategy(MinMaxChargeStrategy):
         return accepted_price
 
     def calculate_redispatch_prices(
-        self, unit: SupportsMinMaxCharge, start: datetime
+        self, unit: SupportsMinMaxCharge, start: datetime, price_future: float,
     ) -> dict:
         """
-        Prices of the storage's redispatch moves in the product starting at
-        ``start`` (EUR/MWh): ``price_discharge``, ``price_discharge_less``,
+        Prices of the four storage's redispatch moves in the product starting at
+        ``start``, given price_future (the best later price within the clearing
+        horizon in EUR/MWh).
+        Returns ``price_discharge``, ``price_discharge_less``,
         ``price_charge_less``, ``price_charge`` and ``reference_price``.
         """
         reference = self.reference_price(unit, start)
-        end_of_day = datetime.combine(start.date(), datetime.max.time())
-        rest_of_day = unit.index.get_date_list(start + unit.index.freq, end_of_day)
-        future = max(
-            (self.reference_price(unit, t) for t in rest_of_day), default=reference
-        )
-        later_sale = unit.efficiency_charge * unit.efficiency_discharge * future
+        later_sale = unit.efficiency_charge * unit.efficiency_discharge * price_future
         return {
-            "price_discharge": max(reference, future),
-            "price_discharge_less": min(reference, future),
+            "price_discharge": max(reference, price_future),
+            "price_discharge_less": min(reference, price_future),
             "price_charge_less": max(reference, later_sale),
             "price_charge": min(reference, later_sale),
             "reference_price": reference,
@@ -441,6 +438,9 @@ class StorageEnergyHeuristicRedispatchStrategy(MinMaxChargeStrategy):
             Orderbook: One bid per product with the fields listed in the class
             docstring.
         """
+        # reference prices until the end of the clearing horizon
+        references = {start: self.reference_price(unit, start) for start, _, _ in product_tuples}
+
         bids = []
         for start, end, only_hours in product_tuples:
             # SOC at the start of the product (ensure_soc) and what the storage can
@@ -448,7 +448,13 @@ class StorageEnergyHeuristicRedispatchStrategy(MinMaxChargeStrategy):
             initial_soc = unit.get_soc(start)
             planned = unit.outputs["energy"].at[start] if start in unit.index else 0.0
             min_power, max_power = unit.calculate_redispatch_power_limits(start)
-            prices = self.calculate_redispatch_prices(unit, start)
+            # price_future is the best reference price of a product that clears later than the current one,
+            #  but within the clearing horizon; if there is no later product, it is the current reference price
+            price_future = max(
+                (price for t, price in references.items() if t > start),
+                default=references[start],
+            )
+            prices = self.calculate_redispatch_prices(unit, start, price_future)
             bids.append(
                 {
                     "start_time": start,

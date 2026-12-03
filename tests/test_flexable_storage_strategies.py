@@ -104,7 +104,7 @@ def test_redispatch_storage(mock_market_config, storage):
     assert bid["volume"] == 0
     assert bid["max_power"] == pytest.approx(storage.max_power_discharge)
     assert bid["min_power"] == pytest.approx(storage.max_power_charge)
-    assert bid["soc"] == pytest.approx(storage.initial_soc)
+    assert bid["initial_soc"] == pytest.approx(storage.initial_soc)
     # capacity, SOC limits and efficiencies come from the grid data
     assert "capacity" not in bid
     assert "node" in bid
@@ -113,7 +113,7 @@ def test_redispatch_storage(mock_market_config, storage):
     storage.outputs["soc"].at[start] = 0.05
     bids = strategy.calculate_bids(storage, mc, product_tuples=product_tuples)
     assert bids[0]["max_power"] == pytest.approx(storage.max_power_discharge)
-    assert bids[0]["soc"] == pytest.approx(0.05)
+    assert bids[0]["initial_soc"] == pytest.approx(0.05)
 
 
 def test_redispatch_storage_baseline_is_runnable_power(mock_market_config, storage):
@@ -140,7 +140,7 @@ def test_redispatch_storage_baseline_is_runnable_power(mock_market_config, stora
     # the grid baseline is the runnable -40, NOT the committed -60
     assert bids[0]["volume"] == pytest.approx(-40)
     # the clearing starts from the SOC at the start of the hour
-    assert bids[0]["soc"] == pytest.approx(
+    assert bids[0]["initial_soc"] == pytest.approx(
         storage.max_soc - 40 * storage.efficiency_charge / storage.capacity
     )
 
@@ -537,7 +537,7 @@ def day_storage(accepted_prices):
         (3, 30.0, 30.0),
     ],
 )
-def test_redispatch_prices_follow_the_rest_of_the_day(hour, P, F):
+def test_redispatch_prices_from_P_and_F(hour, P, F):
     """
     Prices from the accepted EOM price P of the hour (not the forecast of 50) and
     the best accepted price F later that day, with eta = 0.8 * 0.5: discharge
@@ -545,15 +545,44 @@ def test_redispatch_prices_follow_the_rest_of_the_day(hour, P, F):
     """
     unit, index = day_storage([60.0, 70.0, 40.0, 30.0])
     prices = StorageEnergyHeuristicRedispatchStrategy().calculate_redispatch_prices(
-        unit, index[hour]
+        unit, index[hour], price_future=F,
     )
     eta = 0.8 * 0.5
     assert prices["reference_price"] == pytest.approx(P)
+    assert prices["price"] == pytest.approx(max(P, F))
     assert prices["price_discharge"] == pytest.approx(max(P, F))
     assert prices["price_discharge_less"] == pytest.approx(min(P, F))
     assert prices["price_charge_less"] == pytest.approx(max(P, eta * F))
     assert prices["price_charge"] == pytest.approx(min(P, eta * F))
 
+def test_redispatch_prices_scan_only_the_clearing_horizon(mock_market_config):
+    """F is the best EOM price of a later product *in the same clearing*, not of the
+    rest of the calendar day: energy can only be shifted into hours the clearing
+    models, so a high price after the horizon must not raise the upward price.
+    """
+    eta = 0.8 * 0.5
+    # 00:00-05:00, but the clearing covers only the first three products
+    unit, index = day_storage([60.0, 70.0, 40.0, 30.0, 90.0, 20.0])
+    products = [(index[i], index[i + 1], None) for i in range(3)]
+
+    bids = StorageEnergyHeuristicRedispatchStrategy().calculate_bids(
+        unit, mock_market_config, product_tuples=products
+    )
+    by_start = {bid["start_time"]: bid for bid in bids}
+    assert len(bids) == 3
+
+    # F = max(70, 40) = 70 -- the 90 at 04:00 is outside the clearing
+    assert by_start[index[0]]["price_discharge"] == pytest.approx(70.0)
+    assert by_start[index[0]]["price_discharge_less"] == pytest.approx(60.0)
+    assert by_start[index[0]]["price_charge"] == pytest.approx(min(60.0, eta * 70.0))
+
+    # F = 40
+    assert by_start[index[1]]["price_discharge"] == pytest.approx(70.0)
+    assert by_start[index[1]]["price_discharge_less"] == pytest.approx(40.0)
+
+    # last product of the clearing: no later sale, F = P
+    assert by_start[index[2]]["price_discharge"] == pytest.approx(40.0)
+    assert by_start[index[2]]["price_discharge_less"] == pytest.approx(40.0)
 
 def test_redispatch_reference_falls_back_to_the_forecast(mock_market_config, storage):
     """

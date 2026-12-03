@@ -547,7 +547,7 @@ def storage_bid(start, end, volume, **fields):
         "price": 20.0,
         "price_discharge": 20.0,
         "price_charge": 15.0,
-        "soc": 0.5,
+        "initial_soc": 0.5,
         "node": "S",
     }
     bid.update(fields)
@@ -904,7 +904,7 @@ def test_redispatch_storage_energy_limit(
         efficiency_discharge=efficiency_discharge, min_soc=min_soc
     )
     products = four_hour_market(market_config, n_hours, storages)
-    soc = 300.0 / 2000.0  # 300 MWh inside the storage
+    initial_soc = 300.0 / 2000.0  # 300 MWh inside the storage
 
     orderbook = []
     for start, end, _ in products:
@@ -912,7 +912,7 @@ def test_redispatch_storage_energy_limit(
             unit_bid(start, end, "gen_N", "N", 300.0, 10.0),
             unit_bid(start, end, "gen_S", "S", 0.0, 100.0),
             unit_bid(start, end, "dem_S", "S", -300.0, 3000.0, max_power=-1000.0),
-            storage_bid(start, end, 0.0, soc=soc),
+            storage_bid(start, end, 0.0, initial_soc=initial_soc),
         ]
 
     rmr = RedispatchMarketRole(market_config)
@@ -943,12 +943,12 @@ def test_redispatch_storage_charges_back_what_it_delivered(
         unit_bid(t1, e1, "gen_N", "N", 0.0, 10.0),
         unit_bid(t1, e1, "gen_S", "S", 450.0, 100.0, min_power=450.0),
         unit_bid(t1, e1, "dem_S", "S", -300.0, 3000.0, max_power=-1000.0),
-        storage_bid(t1, e1, 0.0, soc=0.0),
+        storage_bid(t1, e1, 0.0, initial_soc=0.0),
         # hour 2: northern supply of 300 MW for the south
         unit_bid(t2, e2, "gen_N", "N", 300.0, 10.0),
         unit_bid(t2, e2, "gen_S", "S", 0.0, 100.0),
         unit_bid(t2, e2, "dem_S", "S", -300.0, 3000.0, max_power=-1000.0),
-        storage_bid(t2, e2, 0.0, soc=0.0),
+        storage_bid(t2, e2, 0.0, initial_soc=0.0),
     ]
     rmr = RedispatchMarketRole(market_config)
     accepted_orders, _, _, _ = rmr.clear(orderbook, products)
@@ -961,7 +961,7 @@ def test_redispatch_storage_charges_back_what_it_delivered(
     assert storage[t2]["accepted_volume"] == pytest.approx(200.0, abs=1e-1)
 
 
-def test_redispatch_storage_without_soc_raises(
+def test_redispatch_storage_without_initial_soc_raises(
     simple_redispatch_market_config, grid_data_with_storage
 ):
     """A storage bid without state of charge cannot be modelled: clear() stops."""
@@ -972,7 +972,7 @@ def test_redispatch_storage_without_soc_raises(
     products = get_available_products(market_config.market_products, next_opening)
     start, end = products[0][0], products[0][1]
     bid = storage_bid(start, end, -50.0)
-    del bid["soc"]
+    del bid["initial_soc"]
     orderbook = [
         unit_bid(start, end, "gen_N", "N", 350.0, 10.0),
         unit_bid(start, end, "dem_S", "S", -300.0, 3000.0, max_power=-1000.0),
@@ -980,7 +980,7 @@ def test_redispatch_storage_without_soc_raises(
     ]
 
     rmr = RedispatchMarketRole(market_config)
-    with pytest.raises(ValueError, match="needs 'soc'"):
+    with pytest.raises(ValueError, match="needs 'initial_soc'"):
         rmr.clear(orderbook, products)
 
 
@@ -1023,7 +1023,7 @@ def test_redispatch_storage_energy_limit_with_different_durations(
             unit_bid(start, end, "gen_N", "N", 120.0, 10.0),
             unit_bid(start, end, "gen_S", "S", 0.0, 100.0),
             unit_bid(start, end, "dem_S", "S", -120.0, 3000.0, max_power=-1000.0),
-            storage_bid(start, end, 0.0, soc=energy_available / 2000.0),
+            storage_bid(start, end, 0.0, initial_soc=energy_available / 2000.0),
         ]
 
     rmr = RedispatchMarketRole(market_config)
@@ -1094,7 +1094,7 @@ def test_redispatch_storage_has_to_bid_every_product(
         ]
     # the storage bids only the second product
     start, end, _ = products[1]
-    orderbook.append(storage_bid(start, end, 0.0, soc=0.5))
+    orderbook.append(storage_bid(start, end, 0.0, initial_soc=0.5))
 
     rmr = RedispatchMarketRole(market_config)
     with pytest.raises(ValueError, match="did not bid every product"):
@@ -1115,7 +1115,7 @@ def test_redispatch_storage_without_congestion(simple_redispatch_market_config):
             unit_bid(start, end, "gen_N", "N", 0.0, 10.0),
             unit_bid(start, end, "gen_S", "S", 50.0, 100.0),
             unit_bid(start, end, "dem_S", "S", -100.0, 3000.0, max_power=-1000.0),
-            storage_bid(start, end, 50.0, soc=0.5),
+            storage_bid(start, end, 50.0, initial_soc=0.5),
         ]
 
     rmr = RedispatchMarketRole(market_config)
@@ -1157,7 +1157,7 @@ def test_redispatch_storage_stays_within_its_grid_data_limits(
 
 
 @pytest.mark.parametrize(
-    "soc, min_soc, max_soc, max_power, min_power",
+    "initial_soc, min_soc, max_soc, max_power, min_power",
     [
         # below min_soc and cannot charge
         (0.0, 0.05, 1.0, 500.0, 0.0),
@@ -1165,8 +1165,8 @@ def test_redispatch_storage_stays_within_its_grid_data_limits(
         (0.95, 0.0, 0.9, 0.0, -500.0),
     ],
 )
-def test_redispatch_storage_soc_outside_its_limits_does_not_fail(
-    simple_redispatch_market_config, soc, min_soc, max_soc, max_power, min_power
+def test_redispatch_storage_initial_soc_outside_its_limits_does_not_fail(
+    simple_redispatch_market_config, initial_soc, min_soc, max_soc, max_power, min_power
 ):
     """
     A storage whose state of charge is already outside its limits (e.g. an
@@ -1184,7 +1184,7 @@ def test_redispatch_storage_soc_outside_its_limits_does_not_fail(
             unit_bid(start, end, "gen_S", "S", 0.0, 100.0),
             unit_bid(start, end, "dem_S", "S", -300.0, 3000.0, max_power=-1000.0),
             storage_bid(
-                start, end, 0.0, soc=soc, max_power=max_power, min_power=min_power
+                start, end, 0.0, initial_soc=initial_soc, max_power=max_power, min_power=min_power
             ),
         ]
 
