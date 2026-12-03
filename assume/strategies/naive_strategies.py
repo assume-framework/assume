@@ -355,22 +355,25 @@ class StorageEnergyHeuristicRedispatchStrategy(MinMaxChargeStrategy):
     - ``node``: where the storage is connected,
     - ``price_discharge``: per MWh discharged more (the TSO pays),
     - ``price_discharge_less``: per MWh discharged less (the storage pays),
-    - ``price_charge``: per MWh charged less (the TSO pays) or more (the storage
-      pays),
+    - ``price_charge_less``: per MWh charged less (the TSO pays),
+    - ``price_charge``: per MWh charged more (the storage pays),
     - ``reference_price``: the EOM price of the time step
       (:meth:`reference_price`); the clearing uses it as floor for the upward and
-      as cap for the downward prices in the optimisation,
+      as cap for the downward prices,
     - ``price``: repeats ``price_discharge`` for mechanisms that read one price.
 
-    The prices follow what a move changes in the storage's later sale, so that a
-    call leaves it neither better nor worse off (cost-based redispatch, Section
-    13a EnWG). With ``P`` the reference price of the time step (EOM) and ``F`` the
-    highest reference price in the rest of the day (``P`` in the last time step):
+    The prices are what a move changes in the storage's later sale, bounded by
+    what the storage revealed with its own day-ahead decision at the EOM price,
+    so that a call never leaves it worse off (cost-based redispatch, Section 13a
+    EnWG). With ``P`` the reference price of the time step (EOM), ``F`` the
+    highest reference price in the rest of the day (``P`` in the last time step)
+    and ``eta = efficiency_charge * efficiency_discharge``:
 
-    - discharge more: ``price_discharge = max(P, F)``, the best sale it gives up,
-    - discharge less: ``price_discharge_less = F``, it sells the kept energy later,
-    - charge less / more: ``price_charge = efficiency_charge * efficiency_discharge
-      * F``, the later sale of the energy it does not get / gets.
+    - discharge more: ``max(P, F)``, the best sale it gives up,
+    - discharge less: ``min(P, F)``, it keeps the energy for a later sale,
+    - charge less: ``max(P, eta * F)``, the later sale of the energy it does not
+      get,
+    - charge more: ``min(P, eta * F)``, the later sale of the extra energy.
 
     Variable costs are not added: the moves shift energy in time, so the costs
     occur either way.
@@ -400,7 +403,7 @@ class StorageEnergyHeuristicRedispatchStrategy(MinMaxChargeStrategy):
         """
         Prices of the storage's redispatch moves in the product starting at
         ``start`` (EUR/MWh): ``price_discharge``, ``price_discharge_less``,
-        ``price_charge`` and ``reference_price``.
+        ``price_charge_less``, ``price_charge`` and ``reference_price``.
         """
         reference = self.reference_price(unit, start)
         end_of_day = datetime.combine(start.date(), datetime.max.time())
@@ -408,10 +411,12 @@ class StorageEnergyHeuristicRedispatchStrategy(MinMaxChargeStrategy):
         future = max(
             (self.reference_price(unit, t) for t in rest_of_day), default=reference
         )
+        later_sale = unit.efficiency_charge * unit.efficiency_discharge * future
         return {
             "price_discharge": max(reference, future),
-            "price_discharge_less": future,
-            "price_charge": unit.efficiency_charge * unit.efficiency_discharge * future,
+            "price_discharge_less": min(reference, future),
+            "price_charge_less": max(reference, later_sale),
+            "price_charge": min(reference, later_sale),
             "reference_price": reference,
         }
 
