@@ -12,6 +12,8 @@ Upcoming Release
   The features in this section are not released yet, but will be part of the next release! To use the features already you have to install the main branch,
   e.g. ``pip install git+https://github.com/assume-framework/assume``
 
+**New Features:**
+  - **CHP and Fuel Cell DSM unit**: Added a ``CHP`` and ``FuelCell`` unit modelling a fuel-switchable(Natural gas and H2) combined heat and power plant.
 
 **Improvements:**
   - **Shared array-based merit-order kernel**: The merit-order matching of ``PayAsClearRole`` and ``PayAsBidRole`` was moved into the standalone function ``clear_merit_order`` in ``assume.markets.clearing_algorithms.simple``, which works on numpy arrays of bid prices and volumes and returns the clearing price and the accepted volumes. Both roles only do the orderbook bookkeeping and pricing around it. The naive price forecast uses the same kernel, so forecast and market clearing follow the same rules. Both the market clearing and the naive price forecast are considerably faster and need less memory.
