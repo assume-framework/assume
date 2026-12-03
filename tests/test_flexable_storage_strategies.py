@@ -96,6 +96,8 @@ def test_redispatch_storage(mock_market_config, storage):
     assert bid["reference_price"] == pytest.approx(50)
     assert bid["price_discharge"] == pytest.approx(50)
     assert bid["price_discharge_less"] == pytest.approx(50)
+    # later sale eta * F = 42.75 below P = 50: charge less max, charge more min
+    assert bid["price_charge_less"] == pytest.approx(50)
     assert bid["price_charge"] == pytest.approx(0.9 * 0.95 * 50)
     assert bid["price"] == bid["price_discharge"]
     # idle storage: zero baseline and the full power range in both directions
@@ -525,30 +527,32 @@ def day_storage(accepted_prices):
 
 
 @pytest.mark.parametrize(
-    "hour, expected",
+    "hour, P, F",
     [
-        # P = 60, best later price F = 70: discharge more max(P, F), less F
-        (0, {"reference_price": 60, "price_discharge": 70, "price_discharge_less": 70}),
-        # P = 70 is the peak, F = 40: discharging less only sells later at 40
-        (1, {"reference_price": 70, "price_discharge": 70, "price_discharge_less": 40}),
+        # best later price F = 70 above P = 60
+        (0, 60.0, 70.0),
+        # P = 70 is the peak, the best later price is F = 40
+        (1, 70.0, 40.0),
         # last hour of the day: no later price, F = P
-        (3, {"reference_price": 30, "price_discharge": 30, "price_discharge_less": 30}),
+        (3, 30.0, 30.0),
     ],
 )
-def test_redispatch_prices_follow_the_rest_of_the_day(hour, expected):
+def test_redispatch_prices_follow_the_rest_of_the_day(hour, P, F):
     """
-    Prices from the accepted EOM price of the hour (not the forecast of 50) and
-    the best accepted price later that day; charge price = eta_c * eta_d * F.
+    Prices from the accepted EOM price P of the hour (not the forecast of 50) and
+    the best accepted price F later that day, with eta = 0.8 * 0.5: discharge
+    more max(P, F), less min(P, F), charge less max(P, eta F), more min(P, eta F).
     """
     unit, index = day_storage([60.0, 70.0, 40.0, 30.0])
     prices = StorageEnergyHeuristicRedispatchStrategy().calculate_redispatch_prices(
         unit, index[hour]
     )
-    for field, value in expected.items():
-        assert prices[field] == pytest.approx(value)
-    assert prices["price_charge"] == pytest.approx(
-        0.8 * 0.5 * expected["price_discharge_less"]
-    )
+    eta = 0.8 * 0.5
+    assert prices["reference_price"] == pytest.approx(P)
+    assert prices["price_discharge"] == pytest.approx(max(P, F))
+    assert prices["price_discharge_less"] == pytest.approx(min(P, F))
+    assert prices["price_charge_less"] == pytest.approx(max(P, eta * F))
+    assert prices["price_charge"] == pytest.approx(min(P, eta * F))
 
 
 def test_redispatch_reference_falls_back_to_the_forecast(mock_market_config, storage):
