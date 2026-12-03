@@ -465,27 +465,24 @@ class Storage(SupportsMinMaxCharge):
         redispatch costs.
 
         Costs. The change from the schedule is split into discharge more / less and
-        charge more / less. With ``P`` the ``reference_price`` (EOM price):
+        charge more / less, each at its own price: upward moves (discharge more
+        ``price_discharge``, charge less ``price_charge_less``) cost their price,
+        downward moves (discharge less ``price_discharge_less``, charge more
+        ``price_charge``) save it. The redispatch clearing bounds the prices by the
+        EOM price (upward at least, downward at most), so that, like the marginal
+        costs of power plants in a merit-order dispatch, an upward move never costs
+        less than a downward move saves; the settlement uses the same prices.
 
-        - upward moves cost their price, at least ``P``: discharge more
-          ``max(price_discharge, P)``, charge less ``max(price_charge, P)``,
-        - downward moves save their price, at most ``P``: discharge less
-          ``min(price_discharge_less, P)``, charge more ``min(price_charge, P)``.
-
-        Like the marginal costs of power plants in a merit-order dispatch, an
-        upward move then never costs less than a downward move saves, so the
-        optimiser cannot earn money by moving storage and plants against each other
-        beyond what the congestion needs. Every move also costs
-        ``TIE_BREAK_COST`` (EUR/MWh, twice for "more" moves): no energy is shifted
-        between hours when that costs exactly as much as it saves, and an
-        existing flow is reduced before the opposite one is added. The settlement uses the prices
-        without floor, cap and tie-break cost.
+        Every move also costs ``TIE_BREAK_COST`` (EUR/MWh, twice for "more"
+        moves): no energy is shifted between hours when that costs exactly as much
+        as it saves, and an existing flow is reduced before the opposite one is
+        added. The settlement uses the prices without the tie-break cost.
 
         Args:
             storage_ids (pandas.Index): Storage units in the redispatch network.
             min_energy (dict): Lowest state of charge per storage (MWh).
             prices (dict[str, pandas.DataFrame]): ``price_discharge``,
-                ``price_discharge_less``, ``price_charge`` and ``reference_price``
+                ``price_discharge_less``, ``price_charge_less`` and ``price_charge``
                 (EUR/MWh), one row per snapshot and one column per storage.
             scheduled_dispatch (pandas.DataFrame): Scheduled discharge (MW, >= 0).
             scheduled_store (pandas.DataFrame): Scheduled charge (MW, >= 0).
@@ -545,14 +542,12 @@ class Storage(SupportsMinMaxCharge):
                     name=f"StorageUnit-{name}-change",
                 )
 
-            # upward moves cost at least P, downward moves save at most P. Every
-            # move also costs a tiny amount, so that ties pick the smallest moves,
-            # and "less" before "more" (no charging and discharging at once)
-            reference = weighted("reference_price")
-            up = np.maximum(weighted("price_discharge"), reference)
-            charge_up = np.maximum(weighted("price_charge"), reference)
-            down = np.minimum(weighted("price_discharge_less"), reference)
-            charge_down = np.minimum(weighted("price_charge"), reference)
+            # every move also costs a tiny amount, so that ties pick the smallest
+            # moves, and "less" before "more" (no charging and discharging at once)
+            up = weighted("price_discharge")
+            charge_up = weighted("price_charge_less")
+            down = weighted("price_discharge_less")
+            charge_down = weighted("price_charge")
             tie = TIE_BREAK_COST * weights[:, None]
             cost = (
                 (moves["discharge_more"] * frame(up + 2 * tie)).sum()
