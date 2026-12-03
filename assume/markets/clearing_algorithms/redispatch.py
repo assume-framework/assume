@@ -74,12 +74,18 @@ class RedispatchMarketRole(MarketRole):
 
         # storage units are optional; they participate in redispatch as PyPSA
         # StorageUnits with their own state of charge
-        storage_units = self.grid_data.get("storage_units")
-        if storage_units is not None and not storage_units.empty:
+        self.storage_units = self.grid_data.get("storage_units")
+        if self.storage_units is not None and not self.storage_units.empty:
             add_redispatch_storages(
                 network=self.network,
-                storages=storage_units,
+                storages=self.storage_units,
             )
+
+        self.generator_names = self.grid_data["generators"].index
+        self.load_names = self.grid_data["loads"].index
+        self.storage_names = (
+                    self.storage_units.index if self.storage_units is not None else pd.Index([])
+                )
 
         self.solver_name = get_supported_solver_linopy(
             marketconfig.param_dict.get("solver_name", "highs")
@@ -156,16 +162,20 @@ class RedispatchMarketRole(MarketRole):
         p_nom_pivot.reset_index(inplace=True, drop=True)
 
         # Generators, loads and storage units from the grid data
-        generator_names = self.grid_data["generators"].index
-        load_names = self.grid_data["loads"].index
-        storage_units = self.grid_data.get("storage_units")
-        storage_names = (
-            storage_units.index if storage_units is not None else pd.Index([])
-        )
+        bidders = p_set.columns
+        is_gen = bidders.isin(self.generator_names)
+        is_load = bidders.isin(self.load_names)
+        is_storage = bidders.isin(self.storage_names)
 
-        gen_cols = p_set.columns.intersection(generator_names)
-        load_cols = p_set.columns.intersection(load_names)
-        storage_cols = p_set.columns.intersection(storage_names)
+        gen_cols = bidders[is_gen]
+        load_cols = bidders[is_load]
+        storage_cols = bidders[is_storage]
+
+        unknown = bidders[~(is_gen | is_load | is_storage)]
+        if len(unknown) > 0:
+            logger.warning(
+                f"Market '{self.marketconfig.market_id}': ignoring bids from units not in the grid data: {unknown.tolist()}"
+            )
 
         # duration of every snapshot (products may differ in length); it weights the
         # costs and the state of charge of the storage units
@@ -278,8 +288,8 @@ class RedispatchMarketRole(MarketRole):
             storage_p_nom = redispatch_network.storage_units.loc[storage_cols, "p_nom"]
             redispatch_network.storage_units_t.p_set = schedule
             # the bid's power range, within the storage's limits from the grid data
-            max_discharge = storage_units.loc[storage_cols, "max_power_discharge"]
-            max_charge = storage_units.loc[storage_cols, "max_power_charge"]
+            max_discharge = self.storage_units.loc[storage_cols, "max_power_discharge"]
+            max_charge = self.storage_units.loc[storage_cols, "max_power_charge"]
             redispatch_network.storage_units_t.p_max_pu = (
                 max_power_pivot[storage_cols]
                 .clip(lower=0, upper=max_discharge, axis=1)
@@ -291,10 +301,13 @@ class RedispatchMarketRole(MarketRole):
                 .div(storage_p_nom)
             )
 
-            capacity = storage_units.loc[storage_cols, "capacity"]
+            capacity = (self.storage_units.loc[storage_cols, "capacity"].fillna(0.0)
+            if "capacity" in self.storage_units
+            else 0.0
+            )
             min_soc = (
-                storage_units.loc[storage_cols, "min_soc"].fillna(0.0)
-                if "min_soc" in storage_units
+                self.storage_units.loc[storage_cols, "min_soc"].fillna(0.0)
+                if "min_soc" in self.storage_units
                 else 0.0
             )
             initial = soc_pivot[storage_cols].iloc[0] * capacity
