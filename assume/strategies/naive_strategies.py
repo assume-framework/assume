@@ -351,7 +351,7 @@ class StorageEnergyHeuristicRedispatchStrategy(MinMaxChargeStrategy):
     - ``max_power`` / ``min_power``: the discharge (``>= 0``) and charge (``<= 0``)
       limits without the capacity reserved on other markets (the clearing models
       the state of charge),
-    - ``soc``: the state of charge (fraction) at the start of the product,
+    - ``initial_soc``: the state of charge (fraction) at the start of the product,
     - ``node``: where the storage is connected,
     - ``price_discharge``: per MWh discharged more (the TSO pays),
     - ``price_discharge_less``: per MWh discharged less (the storage pays),
@@ -445,7 +445,7 @@ class StorageEnergyHeuristicRedispatchStrategy(MinMaxChargeStrategy):
         for start, end, only_hours in product_tuples:
             # SOC at the start of the product (ensure_soc) and what the storage can
             # run of its schedule there; time steps without a schedule are idle
-            soc = unit.get_soc(start)
+            initial_soc = unit.get_soc(start)
             planned = unit.outputs["energy"].at[start] if start in unit.index else 0.0
             min_power, max_power = unit.calculate_redispatch_power_limits(start)
             prices = self.calculate_redispatch_prices(unit, start)
@@ -456,10 +456,10 @@ class StorageEnergyHeuristicRedispatchStrategy(MinMaxChargeStrategy):
                     "only_hours": only_hours,
                     "price": prices["price_discharge"],
                     **prices,
-                    "volume": unit.calculate_feasible_power(planned, soc),
+                    "volume": unit.calculate_feasible_power(planned, initial_soc),
                     "max_power": max_power,
                     "min_power": min_power,
-                    "soc": soc,
+                    "initial_soc": initial_soc,
                     "node": unit.node,
                 }
             )

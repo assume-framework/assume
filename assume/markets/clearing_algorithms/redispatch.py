@@ -234,10 +234,10 @@ class RedispatchMarketRole(MarketRole):
         storage_prices = None
         if len(storage_cols) > 0:
             storage_bids = orderbook_df[orderbook_df["unit_id"].isin(storage_cols)]
-            if "soc" not in storage_bids or storage_bids["soc"].isna().any():
+            if "initial_soc" not in storage_bids or storage_bids["initial_soc"].isna().any():
                 raise ValueError(
                     f"Market '{self.marketconfig.market_id}': every storage bid "
-                    "needs 'soc' (see StorageEnergyHeuristicRedispatchStrategy)."
+                    "needs 'initial_soc' (see StorageEnergyHeuristicRedispatchStrategy)."
                 )
             # a storage that takes part in redispatch is obliged to bid every
             # product (an idle one with volume 0): its state of charge runs
@@ -252,8 +252,8 @@ class RedispatchMarketRole(MarketRole):
                     "part in redispatch is obliged to bid all of them (volume 0 "
                     "when idle)."
                 )
-            soc_pivot = orderbook_df.pivot(
-                index="start_time", columns="unit_id", values="soc"
+            initial_soc_pivot = orderbook_df.pivot(
+                index="start_time", columns="unit_id", values="initial_soc"
             ).reset_index(drop=True)
             # a price the strategy does not send falls back to its single price;
             # without a reference price, downward moves save nothing
@@ -310,10 +310,10 @@ class RedispatchMarketRole(MarketRole):
                 if "min_soc" in self.storage_units
                 else 0.0
             )
-            initial = soc_pivot[storage_cols].iloc[0] * capacity
+            initial_energy = initial_soc_pivot[storage_cols].iloc[0] * capacity
             redispatch_network.storage_units.loc[
                 storage_cols, "state_of_charge_initial"
-            ] = initial
+            ] = initial_energy
             # a storage already outside its SOC limits (e.g. from its initial SOC)
             # keeps its energy: the limits apply from where it is, so that the
             # optimisation stays feasible
@@ -322,9 +322,9 @@ class RedispatchMarketRole(MarketRole):
                 * storage_p_nom
             )
             redispatch_network.storage_units.loc[storage_cols, "max_hours"] = (
-                np.maximum(max_energy, initial) / storage_p_nom
+                np.maximum(max_energy, initial_energy) / storage_p_nom
             )
-            min_energy = np.minimum(capacity * min_soc, initial)
+            min_energy = np.minimum(capacity * min_soc, initial_energy)
 
             storage_callback = Storage.redispatch_storage_callback(
                 storage_ids=storage_cols,
