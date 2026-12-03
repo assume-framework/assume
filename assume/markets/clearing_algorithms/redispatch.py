@@ -219,8 +219,7 @@ class RedispatchMarketRole(MarketRole):
         # 4. Storage units: PyPSA StorageUnits around their schedule. p_nom,
         # max_hours (capacity * max_soc) and the efficiencies are already set from
         # the grid data (add_redispatch_storages); the bids add the schedule, the
-        # power range, the SOC at the start and the prices. The bid "price" is the
-        # discharge price, "price_charge" the charge price (default: "price").
+        # power range, the SOC at the start and the four prices of the moves.
         storage_callback = None
         storage_prices = None
         if len(storage_cols) > 0:
@@ -252,17 +251,28 @@ class RedispatchMarketRole(MarketRole):
                 "price_discharge": "price",
                 "price_discharge_less": "price",
                 "price_charge": "price",
+                "price_charge_less": "price_charge",
                 "reference_price": None,
             }
+            filled = {"price": orderbook_df["price"]}
             storage_prices = {}
             for field, fallback in defaults.items():
                 values = orderbook_df.get(field, pd.Series(np.nan, orderbook_df.index))
-                values = values.fillna(orderbook_df[fallback] if fallback else 0.0)
+                values = values.fillna(filled[fallback] if fallback else 0.0)
+                filled[field] = values
                 storage_prices[field] = (
                     orderbook_df.assign(**{field: values})
                     .pivot(index="start_time", columns="unit_id", values=field)
                     .reset_index(drop=True)[storage_cols]
                 )
+            # upward moves cost at least the EOM price, downward moves save at most
+            # the EOM price (merit-order consistent with the power plants). The
+            # optimisation and the settlement use these same prices.
+            reference = storage_prices["reference_price"]
+            for field in ("price_discharge", "price_charge_less"):
+                storage_prices[field] = np.maximum(storage_prices[field], reference)
+            for field in ("price_discharge_less", "price_charge"):
+                storage_prices[field] = np.minimum(storage_prices[field], reference)
 
             schedule = p_set[storage_cols].fillna(0.0)
             storage_p_nom = redispatch_network.storage_units.loc[storage_cols, "p_nom"]
@@ -287,13 +297,25 @@ class RedispatchMarketRole(MarketRole):
                 if "min_soc" in storage_units
                 else 0.0
             )
+            initial = soc_pivot[storage_cols].iloc[0] * capacity
             redispatch_network.storage_units.loc[
                 storage_cols, "state_of_charge_initial"
-            ] = soc_pivot[storage_cols].iloc[0] * capacity
+            ] = initial
+            # a storage already outside its SOC limits (e.g. from its initial SOC)
+            # keeps its energy: the limits apply from where it is, so that the
+            # optimisation stays feasible
+            max_energy = (
+                redispatch_network.storage_units.loc[storage_cols, "max_hours"]
+                * storage_p_nom
+            )
+            redispatch_network.storage_units.loc[storage_cols, "max_hours"] = (
+                np.maximum(max_energy, initial) / storage_p_nom
+            )
+            min_energy = np.minimum(capacity * min_soc, initial)
 
             storage_callback = Storage.redispatch_storage_callback(
                 storage_ids=storage_cols,
-                min_energy=(capacity * min_soc).to_dict(),
+                min_energy=min_energy.to_dict(),
                 prices=storage_prices,
                 scheduled_dispatch=schedule.clip(lower=0),
                 scheduled_store=(-schedule).clip(lower=0),
@@ -387,11 +409,13 @@ class RedispatchMarketRole(MarketRole):
 
         Storage units: the volume is the dispatch after the clearing minus the
         schedule (``storage_units_t.p - p_set``, 0 if no optimisation ran). With
-        ``pay_as_bid`` every direction is settled at its own price::
+        ``pay_as_bid`` every direction is settled at its own price, the same one
+        the optimisation used::
 
             cashflow = price_discharge * discharged more
                        - price_discharge_less * discharged less
-                       + price_charge * (charged less - charged more)
+                       + price_charge_less * charged less
+                       - price_charge * charged more
 
         and ``accepted_price`` = cashflow / ``accepted_volume``, so that the usual
         cashflow ``accepted_price * accepted_volume`` stays correct. With
@@ -402,8 +426,8 @@ class RedispatchMarketRole(MarketRole):
             orderbook_df (pd.DataFrame): The orderbook to be cleared.
             storage_cols (pd.Index, optional): The storage units.
             storage_prices (dict[str, pd.DataFrame], optional): ``price_discharge``,
-                ``price_discharge_less`` and ``price_charge`` per snapshot and
-                storage.
+                ``price_discharge_less``, ``price_charge_less`` and
+                ``price_charge`` per snapshot and storage.
         """
 
         # Get all generators except for _backup generators
@@ -437,7 +461,8 @@ class RedispatchMarketRole(MarketRole):
                 storage_cashflow = (
                     price["price_discharge"] * dispatch_change.clip(lower=0)
                     + price["price_discharge_less"] * dispatch_change.clip(upper=0)
-                    - price["price_charge"] * store_change
+                    - price["price_charge"] * store_change.clip(lower=0)
+                    - price["price_charge_less"] * store_change.clip(upper=0)
                 )
             # snapshot of every order (the snapshots are the sorted start times)
             snapshot_of = {

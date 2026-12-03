@@ -642,16 +642,16 @@ def test_redispatch_with_storage(
 
 
 # The four moves of a storage around its day-ahead schedule. Storage at bus
-# "node", 200 MWh with 100 MWh stored, 100 MW, efficiencies 0.9, EOM price 60
-# (storage redispatch strategy): price_discharge 60 (best price left that day),
-# price_discharge_less 55 (it sells the kept energy later at 55), price_charge
-# 0.81 * 60 = 48.6. The line N -> S carries 100 MW; every case needs 20 MW of
-# redispatch. gen_N is must-run where the storage has to go down.
+# "node", 200 MWh with 100 MWh stored, 100 MW, efficiencies 0.9, EOM price
+# P = 60. The bid sends the unbounded prices (discharge more 60, discharge less
+# 55, charge 0.81 * 60 = 48.6); the clearing bounds them by P: charge less is
+# settled at max(48.6, 60) = 60. The line N -> S carries 100 MW; every case
+# needs 20 MW of redispatch. gen_N is must-run where the storage has to go down.
 FOUR_CASES = [
     # name, node, schedule, gen_N, gen_N min, load S, volume, price, later price
     ("discharge_less", "N", 50.0, 70.0, 70.0, 120.0, -20.0, 55.0, 55.0),
     ("discharge_more", "S", 50.0, 120.0, 0.0, 170.0, 20.0, 60.0, 60.0),
-    ("charge_less", "S", -50.0, 120.0, 0.0, 70.0, 20.0, 48.6, 60.0),
+    ("charge_less", "S", -50.0, 120.0, 0.0, 70.0, 20.0, 60.0, 60.0),
     ("charge_more", "N", -50.0, 170.0, 170.0, 120.0, -20.0, 48.6, 60.0),
 ]
 
@@ -716,7 +716,7 @@ def clear_four_case(
     "move, node, schedule, gen_n, gen_n_min, load_s, volume, price, later",
     FOUR_CASES,
 )
-def test_storage_moves_are_settled_cost_neutral(
+def test_storage_moves_are_settled_at_bounded_prices(
     simple_redispatch_market_config,
     move,
     node,
@@ -729,9 +729,10 @@ def test_storage_moves_are_settled_cost_neutral(
     later,
 ):
     """
-    Every move is settled at its own price, and the payment equals what the move
-    changes in the later sale of the stored energy: the storage ends up neither
-    better nor worse off.
+    Every move is settled at its own price, bounded by the EOM price, and the
+    payment covers at least what the move changes in the later sale of the
+    stored energy: the storage never ends up worse off (exactly neutral where
+    the bound does not apply).
     """
     accepted = clear_four_case(
         simple_redispatch_market_config, node, schedule, gen_n, gen_n_min, load_s
@@ -746,7 +747,9 @@ def test_storage_moves_are_settled_cost_neutral(
     else:
         stored = -volume * 0.9
     cashflow = storage["accepted_price"] * storage["accepted_volume"]
-    assert cashflow + stored * 0.9 * later == pytest.approx(0.0, abs=1e-2)
+    assert cashflow + stored * 0.9 * later >= -1e-2
+    if move != "charge_less":
+        assert cashflow + stored * 0.9 * later == pytest.approx(0.0, abs=1e-2)
 
 
 def test_storage_bid_without_charge_price_uses_its_price(
@@ -781,7 +784,7 @@ def test_storage_charges_more_instead_of_turning_down_a_cheap_plant(
     simple_redispatch_market_config,
 ):
     """
-    Charging more saves min(price_charge, EOM price) = 48.6 in the optimisation,
+    Charging more saves min(price_charge, EOM price) = 48.6,
     more than turning the cheap northern plant down (10): the storage absorbs
     exactly the 20 MW the congestion needs. Without a reference price downward
     moves save nothing and the plant is turned down instead.
@@ -1151,3 +1154,43 @@ def test_redispatch_storage_stays_within_its_grid_data_limits(
 
     assert volume["storage_S"] == pytest.approx(150.0, abs=1e-1)
     assert volume["gen_S"] == pytest.approx(50.0, abs=1e-1)
+
+
+@pytest.mark.parametrize(
+    "soc, min_soc, max_soc, max_power, min_power",
+    [
+        # below min_soc and cannot charge
+        (0.0, 0.05, 1.0, 500.0, 0.0),
+        # above max_soc and cannot discharge
+        (0.95, 0.0, 0.9, 0.0, -500.0),
+    ],
+)
+def test_redispatch_storage_soc_outside_its_limits_does_not_fail(
+    simple_redispatch_market_config, soc, min_soc, max_soc, max_power, min_power
+):
+    """
+    A storage whose state of charge is already outside its limits (e.g. an
+    initial SOC from the inputs) must not make the redispatch optimisation
+    infeasible: the limits only apply from where the storage is.
+    """
+    market_config = simple_redispatch_market_config
+    storages = storage_units_df.assign(min_soc=min_soc, max_soc=max_soc)
+    products = four_hour_market(market_config, 2, storages)
+
+    orderbook = []
+    for start, end, _ in products:
+        orderbook += [
+            unit_bid(start, end, "gen_N", "N", 300.0, 10.0),
+            unit_bid(start, end, "gen_S", "S", 0.0, 100.0),
+            unit_bid(start, end, "dem_S", "S", -300.0, 3000.0, max_power=-1000.0),
+            storage_bid(
+                start, end, 0.0, soc=soc, max_power=max_power, min_power=min_power
+            ),
+        ]
+
+    rmr = RedispatchMarketRole(market_config)
+    accepted_orders, _, _, _ = rmr.clear(orderbook, products)
+    volume = total_by_unit(accepted_orders)
+    # the storage cannot help, the southern generator covers the congestion
+    assert volume.get("storage_S", 0.0) == pytest.approx(0.0, abs=1e-3)
+    assert volume["gen_S"] == pytest.approx(400.0, abs=1e-1)
