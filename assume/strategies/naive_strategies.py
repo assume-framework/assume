@@ -366,7 +366,8 @@ class StorageEnergyHeuristicRedispatchStrategy(MinMaxChargeStrategy):
     what the storage revealed with its own day-ahead decision at the EOM price,
     so that a call never leaves it worse off (cost-based redispatch, Section 13a
     EnWG). With ``P`` the reference price of the time step (EOM), ``F`` the
-    highest reference price in the rest of the day (``P`` in the last time step)
+    highest reference price of the later products in the same clearing (``P``
+    for the last product)
     and ``eta = efficiency_charge * efficiency_discharge``:
 
     - discharge more: ``max(P, F)``, the best sale it gives up,
@@ -398,7 +399,10 @@ class StorageEnergyHeuristicRedispatchStrategy(MinMaxChargeStrategy):
         return accepted_price
 
     def calculate_redispatch_prices(
-        self, unit: SupportsMinMaxCharge, start: datetime, price_future: float,
+        self,
+        unit: SupportsMinMaxCharge,
+        start: datetime,
+        price_future: float,
     ) -> dict:
         """
         Prices of the four storage's redispatch moves in the product starting at
@@ -439,7 +443,9 @@ class StorageEnergyHeuristicRedispatchStrategy(MinMaxChargeStrategy):
             docstring.
         """
         # reference prices until the end of the clearing horizon
-        references = {start: self.reference_price(unit, start) for start, _, _ in product_tuples}
+        references = {
+            start: self.reference_price(unit, start) for start, _, _ in product_tuples
+        }
 
         bids = []
         for start, end, only_hours in product_tuples:

@@ -1184,7 +1184,12 @@ def test_redispatch_storage_initial_soc_outside_its_limits_does_not_fail(
             unit_bid(start, end, "gen_S", "S", 0.0, 100.0),
             unit_bid(start, end, "dem_S", "S", -300.0, 3000.0, max_power=-1000.0),
             storage_bid(
-                start, end, 0.0, initial_soc=initial_soc, max_power=max_power, min_power=min_power
+                start,
+                end,
+                0.0,
+                initial_soc=initial_soc,
+                max_power=max_power,
+                min_power=min_power,
             ),
         ]
 

@@ -84,8 +84,8 @@ class RedispatchMarketRole(MarketRole):
         self.generator_names = self.grid_data["generators"].index
         self.load_names = self.grid_data["loads"].index
         self.storage_names = (
-                    self.storage_units.index if self.storage_units is not None else pd.Index([])
-                )
+            self.storage_units.index if self.storage_units is not None else pd.Index([])
+        )
 
         self.solver_name = get_supported_solver_linopy(
             marketconfig.param_dict.get("solver_name", "highs")
@@ -234,7 +234,10 @@ class RedispatchMarketRole(MarketRole):
         storage_prices = None
         if len(storage_cols) > 0:
             storage_bids = orderbook_df[orderbook_df["unit_id"].isin(storage_cols)]
-            if "initial_soc" not in storage_bids or storage_bids["initial_soc"].isna().any():
+            if (
+                "initial_soc" not in storage_bids
+                or storage_bids["initial_soc"].isna().any()
+            ):
                 raise ValueError(
                     f"Market '{self.marketconfig.market_id}': every storage bid "
                     "needs 'initial_soc' (see StorageEnergyHeuristicRedispatchStrategy)."
@@ -301,9 +304,10 @@ class RedispatchMarketRole(MarketRole):
                 .div(storage_p_nom)
             )
 
-            capacity = (self.storage_units.loc[storage_cols, "capacity"].fillna(0.0)
-            if "capacity" in self.storage_units
-            else 0.0
+            capacity = (
+                self.storage_units.loc[storage_cols, "capacity"].fillna(0.0)
+                if "capacity" in self.storage_units
+                else 0.0
             )
             min_soc = (
                 self.storage_units.loc[storage_cols, "min_soc"].fillna(0.0)

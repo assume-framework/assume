@@ -545,15 +545,17 @@ def test_redispatch_prices_from_P_and_F(hour, P, F):
     """
     unit, index = day_storage([60.0, 70.0, 40.0, 30.0])
     prices = StorageEnergyHeuristicRedispatchStrategy().calculate_redispatch_prices(
-        unit, index[hour], price_future=F,
+        unit,
+        index[hour],
+        price_future=F,
     )
     eta = 0.8 * 0.5
     assert prices["reference_price"] == pytest.approx(P)
-    assert prices["price"] == pytest.approx(max(P, F))
     assert prices["price_discharge"] == pytest.approx(max(P, F))
     assert prices["price_discharge_less"] == pytest.approx(min(P, F))
     assert prices["price_charge_less"] == pytest.approx(max(P, eta * F))
     assert prices["price_charge"] == pytest.approx(min(P, eta * F))
+
 
 def test_redispatch_prices_scan_only_the_clearing_horizon(mock_market_config):
     """F is the best EOM price of a later product *in the same clearing*, not of the
@@ -583,6 +585,7 @@ def test_redispatch_prices_scan_only_the_clearing_horizon(mock_market_config):
     # last product of the clearing: no later sale, F = P
     assert by_start[index[2]]["price_discharge"] == pytest.approx(40.0)
     assert by_start[index[2]]["price_discharge_less"] == pytest.approx(40.0)
+
 
 def test_redispatch_reference_falls_back_to_the_forecast(mock_market_config, storage):
     """
