@@ -362,16 +362,4 @@ class PayAsBidRole(MarketRole):
         # write network flows here if applicable
         flows = []
 
-        # set_dispatch_plan reads accepted_volume and accepted_price of every order;
-        # rejected orders are collected above without them. Copies, so that an
-        # accepted order can never be changed through this list.
-        rejected_orders = [
-            {
-                **order,
-                "accepted_volume": 0,
-                "accepted_price": order.get("accepted_price", 0),
-            }
-            for order in rejected_orders
-        ]
-
         return accepted_orders, rejected_orders, meta, flows
