@@ -382,10 +382,16 @@ class UnitsOperator(Role):
             start = unit.index.align_up(last)
             if start == last:
                 start += unit.index.freq
-            current_dispatch = unit.execute_current_dispatch(start, now)
-            end = now
-            dispatch = {"power": current_dispatch}
+            unit.execute_current_dispatch(start, now)
             unit.calculate_costs(start, now)
+
+            # the current step is sent with the next export, as a market clearing
+            # at the same time may still change it and its cashflow is booked later
+            start = unit.index.align_up(last)
+            end = unit.index.align_up(now) - unit.index.freq
+            if start > end:
+                continue
+            dispatch = {"power": unit.outputs["energy"].loc[start:end]}
             valid_outputs = [
                 "soc",
                 "cashflow",
