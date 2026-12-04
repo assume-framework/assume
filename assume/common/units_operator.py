@@ -426,10 +426,9 @@ class UnitsOperator(Role):
             product_type (str): The type of the product.
         """
 
+        # another market of this product type may clear at the same time: its market
+        # dispatch is sent with the next export, but the units execute the current step again
         last = self.last_sent_dispatch[product_type]
-        if self.context.current_timestamp == last:
-            # stop if we exported at this time already
-            return
         self.last_sent_dispatch[product_type] = self.context.current_timestamp
 
         market_dispatch, unit_dispatch = self.get_actual_dispatch(product_type, last)
