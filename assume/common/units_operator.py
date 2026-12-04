@@ -44,6 +44,7 @@ class UnitsOperator(Role):
         available_markets (list[MarketConfig]): The available markets.
         registered_markets (dict[str, MarketConfig]): The registered markets.
         last_sent_dispatch (int): The last sent dispatch.
+        last_executed_dispatch (int): The time until which the dispatch of all units was executed.
         portfolio_strategies (UnitOperatorStrategy): The portfolio strategy.
         valid_orders (defaultdict): The valid orders.
         units (dict[str, BaseUnit]): The units.
@@ -68,6 +69,7 @@ class UnitsOperator(Role):
         self.available_markets = available_markets
         self.registered_markets: dict[str, MarketConfig] = {}
         self.last_sent_dispatch = defaultdict(lambda: 0)
+        self.last_executed_dispatch = 0
         self.forecaster = forecaster
 
         self.portfolio_strategies = portfolio_strategies
@@ -376,18 +378,23 @@ class UnitsOperator(Role):
             groupby=["market_id", "unit_id"],
         )
 
+        # the units are executed once for all product types
+        last_executed = timestamp2datetime(self.last_executed_dispatch)
+        self.last_executed_dispatch = self.context.current_timestamp
+
         unit_dispatch = []
         for unit_id, unit in self.units.items():
-            # the step at last was already executed in the previous call
-            start = unit.index.align_up(last)
-            if start == last:
+            # the step at last_executed was already executed in the previous call,
+            # unless a market cleared again at the same time and changed it
+            start = unit.index.align_up(last_executed)
+            if start == last_executed and now > last_executed:
                 start += unit.index.freq
             unit.execute_current_dispatch(start, now)
             unit.calculate_costs(start, now)
 
             # the current step is sent with the next export, as a market clearing
             # at the same time may still change it and its cashflow is booked later
-            start = unit.index.align_up(last)
+            start = unit.index.align_up(last_executed)
             end = unit.index.align_up(now) - unit.index.freq
             if start > end:
                 continue

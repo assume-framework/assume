@@ -38,6 +38,7 @@ Upcoming Release
   - **Fix nodal clearing for units with several bids per product (#873)**: The clearing pivoted the orderbook on unit and start time, so a unit sending more than one bid for the same product raised Index contains duplicate entries, cannot reshape. The market role logged clearing failed, the simulation ran on, and that clearing gave no results. Each bid now gets its own generator in the PyPSA clearing network and its own accepted volume and price.
   - **Complete dispatch outputs**: The units operator executed and exported its units per product type at each clearing, which caused duplicates and gaps in the outputs:
 
+    - ``unit_dispatch`` is written once per time step instead of once per product type, e.g. 480 instead of 1,428 rows for ``Unit 1`` in ``example_01c``, and past time steps are no longer executed again for each product type.
     - A time step is exported with the next clearing, after its cashflow is booked. Before, the first cashflow of each unit was missing, e.g. for ``Unit 1`` in ``example_01a`` at 01:00.
     - ``market_dispatch`` drops to 0 when an order ends without a following one. Before, it kept the last volume, e.g. 4,819.5 MW for ``Biomass`` in ``example_01f`` on 2019-01-02 01:00.
 
