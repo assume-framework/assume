@@ -36,6 +36,9 @@ Upcoming Release
   - **Consistent handling and to timestep conversion of ramp rates** (#910): The documentation now clarifies that ASSUME expects ramp rates for PowerPlant, Storage and all DSM units in MW/min. The loaders (loader_pypsa.py, loader_oeds.py) convert accordingly.
   - **Positional indexing in** ``FastSeries`` (#958): ``.iloc`` now follows numpy and pandas semantics. ``s.iloc[:0] = x`` overwrote the whole series and now changes nothing, ``s.iloc[::-1]`` and ``s[::-1]`` returned an empty array and now return the series reversed, ``s.iloc[-1]`` raised an ``IndexError`` and now returns the last value, and numpy integers such as ``np.int64(2)`` are accepted as positions. Datetime slices with a negative step, which returned wrong values, now raise a ``ValueError``.
   - **Fix nodal clearing for units with several bids per product (#873)**: The clearing pivoted the orderbook on unit and start time, so a unit sending more than one bid for the same product raised Index contains duplicate entries, cannot reshape. The market role logged clearing failed, the simulation ran on, and that clearing gave no results. Each bid now gets its own generator in the PyPSA clearing network and its own accepted volume and price.
+  - **Complete dispatch outputs**: The units operator executed and exported its units per product type at each clearing, which caused duplicates and gaps in the outputs:
+
+    - ``market_dispatch`` drops to 0 when an order ends without a following one. Before, it kept the last volume, e.g. 4,819.5 MW for ``Biomass`` in ``example_01f`` on 2019-01-02 01:00.
 
 
 0.7.0 - (11th November 2026)

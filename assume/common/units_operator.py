@@ -422,9 +422,10 @@ class UnitsOperator(Role):
         market_dispatch, unit_dispatch = self.get_actual_dispatch(product_type, last)
 
         now = timestamp2datetime(self.context.current_timestamp)
+        # orders ending now are kept, so that their end is sent with the next export
         self.valid_orders[product_type] = list(
             filter(
-                lambda x: x["end_time"] > now,
+                lambda x: x["end_time"] >= now,
                 self.valid_orders[product_type],
             )
         )
