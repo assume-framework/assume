@@ -361,6 +361,7 @@ def make_market_config(
         market_id=id,
         market_products=market_products,
         product_type=market_params.get("product_type", "energy"),
+        cashflow_type=market_params.get("cashflow_type"),
         opening_hours=rr.rrule(
             freq=freq,
             interval=interval,

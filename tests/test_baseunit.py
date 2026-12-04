@@ -272,5 +272,31 @@ def test_clear_empty_bids(base_unit, mock_market_config):
     assert mixed_bids_result == [bid for bid in mixed_bids if bid["volume"] > 0]
 
 
+def test_dispatch_product_type_is_independent_from_cashflow_type(base_unit):
+    index = base_unit.index
+    start = index[0]
+    end = index[1]
+    market_config = MarketConfig(
+        market_id="EOM",
+        product_type="energy",
+        cashflow_type="financial_support",
+    )
+    orderbook = [
+        {
+            "start_time": start,
+            "end_time": end,
+            "accepted_price": 11,
+            "accepted_volume": 10,
+        }
+    ]
+
+    base_unit.set_dispatch_plan(market_config, orderbook)
+    base_unit.calculate_cashflow_and_reward(market_config, orderbook)
+
+    assert base_unit.outputs["energy"][start] == 10
+    assert base_unit.outputs["energy_cashflow"][start] == 0
+    assert base_unit.outputs["financial_support_cashflow"][start] == 110
+
+
 if __name__ == "__main__":
     pytest.main(["-s", __file__])

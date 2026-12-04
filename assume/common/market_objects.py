@@ -109,6 +109,7 @@ class MarketConfig:
         market_mechanism (str): name of method used for clearing
         market_products (list[MarketProduct]): list of available products to be traded at the market
         product_type (str): energy or capacity or heat
+        cashflow_type (str | None): cashflow output category; defaults to product_type
         maximum_bid_volume (float | None): the maximum valid bid volume of the market
         maximum_bid_price (float | None): the maximum bid price of the market
         minimum_bid_price (float): the minimum bid price of the market
@@ -144,6 +145,7 @@ class MarketConfig:
     eligible_obligations_lambda: eligible_lambda = lambda x: True
     param_dict: dict = field(default_factory=dict)
     addr: AgentAddress | None = None
+    cashflow_type: str | None = None
 
     def __hash__(self):
         return hash(
