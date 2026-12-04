@@ -40,6 +40,7 @@ Upcoming Release
 
     - ``unit_dispatch`` is written once per time step instead of once per product type, e.g. 480 instead of 1,428 rows for ``Unit 1`` in ``example_01c``, and past time steps are no longer executed again for each product type.
     - A time step is exported with the next clearing, after its cashflow is booked. Before, the first cashflow of each unit was missing, e.g. for ``Unit 1`` in ``example_01a`` at 01:00.
+    - ``unit_dispatch`` and ``market_dispatch`` include the deliveries after the last clearing, e.g. the last 46 hours in ``example_01a`` with the DAM.
     - ``market_dispatch`` drops to 0 when an order ends without a following one. Before, it kept the last volume, e.g. 4,819.5 MW for ``Biomass`` in ``example_01f`` on 2019-01-02 01:00.
     - A time step is executed again if another market of the same product type clears at the same time. Before, the result of the second market was not checked, e.g. ``KKW EMSLAND`` in ``example_01f`` kept the 508 MW accepted on the EOM on 2019-01-08 01:00, below its minimum power, instead of the feasible 566 MW.
 

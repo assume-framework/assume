@@ -24,6 +24,7 @@ from assume.common.market_objects import (
 )
 from assume.common.utils import (
     aggregate_step_amount,
+    datetime2timestamp,
     timestamp2datetime,
 )
 from assume.strategies import (
@@ -124,6 +125,21 @@ class UnitsOperator(Role):
             self.store_units(),
             1,  # register after time was updated for the first time
         )
+
+        # operators without units have no dispatch to write
+        if self.units:
+            # no market clears after the end, so the remaining dispatch is final then
+            end = max(unit.index[-1] for unit in self.units.values())
+            self.context.schedule_timestamp_task(
+                self.write_remaining_dispatch(), datetime2timestamp(end)
+            )
+
+    async def write_remaining_dispatch(self) -> None:
+        """
+        Sends the dispatch delivered after the last market clearing.
+        """
+        for product_type in list(self.valid_orders.keys()):
+            self.write_actual_dispatch(product_type)
 
     async def store_units(self) -> None:
         db_addr = self.context.data.get("output_agent_addr")
