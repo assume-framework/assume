@@ -2,7 +2,10 @@
 #
 # SPDX-License-Identifier: MIT
 
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 import pandas as pd
 import pytest
@@ -145,6 +148,238 @@ async def test_get_actual_dispatch(units_operator: UnitsOperator):
     assert datetime2timestamp(unit_dfs[0]["time"][0]) == last
     assert len(unit_dfs[0]["time"]) == 1
     assert len(market_dispatch) == 0
+
+
+plant_index = FastIndex(start=start, end=start + pd.Timedelta(hours=6), freq="1h")
+t0 = start + pd.Timedelta(hours=1)
+t1 = t0 + pd.Timedelta(hours=1)
+t2 = t1 + pd.Timedelta(hours=1)
+
+
+@dataclass
+class PlantOperator:
+    """The units operator under test and everything it sent to the output agent."""
+
+    operator: UnitsOperator
+    clock: ExternalClock
+    container: Any
+    exports: list[dict]
+
+
+@pytest.fixture
+async def plant_operator(monkeypatch) -> AsyncIterator[PlantOperator]:
+    """
+    A units operator with one power plant (min power 200 MW) on three markets:
+    EOM and LTM trade energy, CRM trades positive capacity.
+    """
+    markets = [
+        MarketConfig(
+            market_id=market_id,
+            opening_hours=rr.rrule(rr.HOURLY, dtstart=start, until=end),
+            product_type=product_type,
+            market_products=[MarketProduct(rd(hours=1), 1, rd(hours=1))],
+        )
+        for market_id, product_type in [
+            ("EOM", "energy"),
+            ("LTM", "energy"),
+            ("CRM", "capacity_pos"),
+        ]
+    ]
+    clock = ExternalClock(0)
+    container = create_tcp_container(addr=("0.0.0.0", 9097), clock=clock)
+    units_agent = RoleAgent()
+    operator = UnitsOperator(available_markets=markets)
+    units_agent.add_role(operator)
+    container.register(units_agent)
+
+    forecaster = PowerplantForecaster(
+        plant_index,
+        availability=1,
+        fuel_prices={"lignite": 10, "co2": 10},
+        market_prices={"EOM": 50},
+    )
+    plant = PowerPlant(
+        id="plant",
+        unit_operator="operator",
+        technology="lignite",
+        bidding_strategies={
+            market.market_id: EnergyNaiveStrategy() for market in markets
+        },
+        index=plant_index,
+        max_power=1000,
+        min_power=200,
+        efficiency=0.5,
+        fuel_type="lignite",
+        emission_factor=0.5,
+        forecaster=forecaster,
+    )
+    operator.add_unit(plant)
+    for market in markets:
+        operator.registered_markets[market.market_id] = market
+
+    clock.set_time(datetime2timestamp(start))
+    async with activate(container):
+        # collect what would be sent to the output agent instead of sending it
+        exports = []
+        monkeypatch.setattr(
+            operator.context.data, "output_agent_addr", "db", raising=False
+        )
+        monkeypatch.setattr(
+            operator.context,
+            "schedule_instant_message",
+            lambda content, receiver_addr, **kwargs: exports.append(content),
+        )
+        yield PlantOperator(operator, clock, container, exports)
+        clock.set_time(datetime2timestamp(end))
+        await tasks_complete_or_sleeping(container)
+
+
+def clear(setup: PlantOperator, market_id: str, at: datetime, *orders) -> None:
+    """
+    A market clears at ``at`` and accepts the given orders of the plant,
+    each given as (start, end, volume, price).
+    """
+    setup.clock.set_time(datetime2timestamp(at))
+    accepted_orders = [
+        {
+            "start_time": order_start,
+            "end_time": order_end,
+            "volume": volume,
+            "accepted_volume": volume,
+            "price": price,
+            "accepted_price": price,
+            "agent_addr": "operator",
+            "unit_id": "plant",
+            "only_hours": None,
+        }
+        for order_start, order_end, volume, price in orders
+    ]
+    setup.operator.handle_market_feedback(
+        {
+            "market_id": market_id,
+            "accepted_orders": accepted_orders,
+            "rejected_orders": [],
+        },
+        {},
+    )
+
+
+def unit_rows(setup: PlantOperator) -> dict[datetime, list[dict]]:
+    """All exported unit dispatch rows, grouped by time step."""
+    rows = {}
+    for export in setup.exports:
+        if export["type"] != "unit_dispatch":
+            continue
+        for dispatch in export["data"]:
+            for i, time in enumerate(dispatch["time"]):
+                row = {
+                    key: value[i]
+                    for key, value in dispatch.items()
+                    if key not in ("time", "unit")
+                }
+                rows.setdefault(time, []).append(row)
+    return rows
+
+
+def market_rows(setup: PlantOperator) -> list[list]:
+    """All exported market dispatch rows: [time, power, market_id, unit_id]."""
+    return [
+        row
+        for export in setup.exports
+        if export["type"] == "market_dispatch"
+        for row in export["data"]
+    ]
+
+
+async def test_unit_dispatch_once_per_time_step(plant_operator: PlantOperator):
+    # GIVEN an energy and a capacity market clearing at the same times
+    for at in [t0, t1]:
+        clear(plant_operator, "EOM", at, (at, at + rd(hours=1), 300, 50))
+        clear(plant_operator, "CRM", at, (at, at + rd(hours=1), 100, 50))
+    clear(plant_operator, "EOM", t2)
+    clear(plant_operator, "CRM", t2)
+
+    # THEN every time step is exported exactly once, without gaps,
+    # and the current step (t2) is not exported yet
+    rows = unit_rows(plant_operator)
+    assert sorted(rows) == [start, t0, t1]
+    assert all(len(rows_at) == 1 for rows_at in rows.values())
+
+
+async def test_unit_dispatch_contains_cashflow_of_step(plant_operator: PlantOperator):
+    # GIVEN 300 MW sold at 50 €/MWh for t0, by a market clearing at t0
+    clear(plant_operator, "EOM", t0, (t0, t0 + rd(hours=1), 300, 50))
+    clear(plant_operator, "EOM", t1)
+
+    # THEN the row of t0 is sent at t1, after its cashflow was booked at t0
+    [row] = unit_rows(plant_operator)[t0]
+    assert row["power"] == 300
+    assert row["energy_cashflow"] == 300 * 50
+
+
+async def test_market_dispatch_drops_to_zero_at_order_end(
+    plant_operator: PlantOperator,
+):
+    # GIVEN an order for t0 only, and no order afterwards
+    clear(plant_operator, "EOM", t0, (t0, t1, 300, 50))
+    clear(plant_operator, "EOM", t1)
+    clear(plant_operator, "EOM", t2)
+
+    # THEN the market dispatch drops to 0 when the order ends
+    assert market_rows(plant_operator) == [
+        [t0, 300, "EOM", "plant"],
+        [t1, 0, "EOM", "plant"],
+    ]
+
+
+async def test_second_clearing_at_same_time_is_executed(plant_operator: PlantOperator):
+    # GIVEN two energy markets clearing at t0, and only the second sells 100 MW for t0
+    clear(plant_operator, "LTM", t0)
+    clear(plant_operator, "EOM", t0, (t0, t1, 100, 50))
+    clear(plant_operator, "EOM", t1)
+
+    # THEN the 100 MW are executed: the plant cannot run below its min power of 200 MW
+    [row] = unit_rows(plant_operator)[t0]
+    assert row["power"] == 200
+    # AND the market dispatch of t0 is sent once
+    assert [row for row in market_rows(plant_operator) if row[0] == t0] == [
+        [t0, 100, "EOM", "plant"]
+    ]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="the second clearing adds its volume to the value the first execution "
+    "already raised to the min power (200 + 150 instead of 100 + 150)",
+)
+async def test_second_clearing_at_same_time_executes_accepted_volumes(
+    plant_operator: PlantOperator,
+):
+    # GIVEN two energy markets clearing at t0 that sell 100 MW and 150 MW for t0
+    clear(plant_operator, "LTM", t0, (t0, t1, 100, 50))
+    clear(plant_operator, "EOM", t0, (t0, t1, 150, 50))
+    clear(plant_operator, "EOM", t1)
+
+    # THEN the plant runs at the sum of what it sold, which is feasible
+    [row] = unit_rows(plant_operator)[t0]
+    assert row["power"] == 250
+
+
+async def test_remaining_dispatch_is_written_at_end_of_index(
+    plant_operator: PlantOperator,
+):
+    # GIVEN one clearing at t0 that sells 300 MW until the end of the index
+    clear(plant_operator, "EOM", t0, (t0, plant_index[-1], 300, 50))
+
+    # WHEN the simulation reaches the end of the index without another clearing
+    plant_operator.clock.set_time(datetime2timestamp(plant_index[-1]))
+    await tasks_complete_or_sleeping(plant_operator.container)
+
+    # THEN all delivered steps are written, up to the last step before the end
+    rows = unit_rows(plant_operator)
+    assert sorted(rows) == plant_index.get_date_list(start, plant_index[-2])
+    assert [rows[time][0]["power"] for time in sorted(rows) if time >= t0] == [300] * 5
+    assert market_rows(plant_operator) == [[t0, 300, "EOM", "plant"]]
 
 
 def test_participate():
