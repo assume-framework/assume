@@ -19,6 +19,7 @@ from mango.util.clock import ExternalClock
 from assume.common.forecaster import DemandForecaster
 from assume.common.market_objects import MarketConfig, MarketProduct
 from assume.common.units_operator import UnitsOperator
+from assume.common.utils import datetime2timestamp
 from assume.markets.base_market import MarketRole
 from assume.markets.clearing_algorithms.contracts import (
     PayAsBidContractRole,
@@ -126,7 +127,7 @@ async def test_concurrent_contract_settlement():
         ],
     )
 
-    clock = ExternalClock(start.timestamp())
+    clock = ExternalClock(datetime2timestamp(start))
     container = create_ec_container(
         addr="world", connection_type="external_connection", clock=clock
     )
@@ -159,19 +160,17 @@ async def test_concurrent_contract_settlement():
         unit = Demand(
             unit_id,
             index=forecaster.index,
-            **{
-                "bidding_strategies": {
-                    "EOM": EnergyNaiveStrategy(),
-                    "Support": EnergyNaiveStrategy(),
-                },
-                "technology": "energy",
-                "unit_operator": "seller_operator"
-                if unit_id != "demand1"
-                else "buyer_operator",
-                "max_power": -1000,
-                "min_power": 0,
-                "forecaster": forecaster,
+            bidding_strategies={
+                "EOM": EnergyNaiveStrategy(),
+                "Support": EnergyNaiveStrategy(),
             },
+            technology="energy",
+            unit_operator="seller_operator"
+            if unit_id != "demand1"
+            else "buyer_operator",
+            max_power=-1000,
+            min_power=0,
+            forecaster=forecaster,
         )
         if unit_id == "demand1":
             buyer_role.add_unit(unit)
@@ -181,8 +180,12 @@ async def test_concurrent_contract_settlement():
     # generation of the selling units - different values to detect mixups
     evaluation_begin = start + timedelta(days=8) - timedelta(days=7)
     evaluation_end = start + timedelta(days=8) - timedelta(hours=1)
-    seller_role.units["seller1"].outputs["energy"].loc[evaluation_begin:evaluation_end] = 100
-    seller_role.units["seller2"].outputs["energy"].loc[evaluation_begin:evaluation_end] = 200
+    seller_role.units["seller1"].outputs["energy"].loc[
+        evaluation_begin:evaluation_end
+    ] = 100
+    seller_role.units["seller2"].outputs["energy"].loc[
+        evaluation_begin:evaluation_end
+    ] = 200
 
     # EOM price results used for the CFD settlement
     eom_role = market_agent.roles[0]
@@ -190,7 +193,7 @@ async def test_concurrent_contract_settlement():
         eom_role.results.append({"time": t, "price": 50})
 
     # the clock is advanced by one week - the contracts are settled weekly
-    clock.set_time((start + timedelta(days=8)).timestamp())
+    clock.set_time(datetime2timestamp(start + timedelta(days=8)))
 
     contract_ppa = make_contract("PPA", "seller1", "demand1")
     contract_cfd = make_contract("CFD", "seller2", "demand1")
@@ -229,8 +232,8 @@ async def test_concurrent_contract_settlement():
                 break
             await asyncio.sleep(0.01)
 
-    # evaluation window is [begin, end-1h] -> 167 hourly values
-    hours = 167
+    # settled window is [evaluation_begin, evaluation_end], both inclusive -> 7 * 24 = 168 hourly values
+    hours = 168
     # PPA: generation of seller1 * contract price
     expected_ppa = 100 * 4.5 * hours
     # CFD: (contract price - market price) * generation of seller2

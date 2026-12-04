@@ -120,19 +120,21 @@ async def test_get_actual_dispatch(units_operator: UnitsOperator):
     clock.set_time(clock.time + 3600)
     # WHEN actual_dispatch is called
     market_dispatch, unit_dfs = units_operator.get_actual_dispatch("energy", last)
-    # THEN resulting unit dispatch dataframe contains one row
-    # which is for the current time - as we must know our current dispatch
-    assert datetime2timestamp(unit_dfs[0]["time"][0]) == clock.time
+    # THEN resulting unit dispatch dataframe contains one row for the previous step,
+    # as the current step may still change with a clearing at the same time
+    assert datetime2timestamp(unit_dfs[0]["time"][0]) == last
     assert len(unit_dfs[0]["time"]) == 1
     assert len(market_dispatch) == 0
+    # all units export their costs, independent of the bidding strategy
+    assert {"starting_costs", "total_costs"} <= unit_dfs[0].keys()
 
     # WHEN another hour passes
     last = clock.time
     clock.set_time(clock.time + 3600)
 
-    # THEN resulting unit dispatch dataframe contains only one row with current dispatch
+    # THEN resulting unit dispatch dataframe contains only one row for the previous step
     market_dispatch, unit_dfs = units_operator.get_actual_dispatch("energy", last)
-    assert datetime2timestamp(unit_dfs[0]["time"][0]) == clock.time
+    assert datetime2timestamp(unit_dfs[0]["time"][0]) == last
     assert len(unit_dfs[0]["time"]) == 1
     assert len(market_dispatch) == 0
 
@@ -140,7 +142,7 @@ async def test_get_actual_dispatch(units_operator: UnitsOperator):
     clock.set_time(clock.time + 3600)
 
     market_dispatch, unit_dfs = units_operator.get_actual_dispatch("energy", last)
-    assert datetime2timestamp(unit_dfs[0]["time"][0]) == clock.time
+    assert datetime2timestamp(unit_dfs[0]["time"][0]) == last
     assert len(unit_dfs[0]["time"]) == 1
     assert len(market_dispatch) == 0
 

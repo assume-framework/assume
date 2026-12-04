@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: ASSUME Developers
 #
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: MIT
 
 import logging
 from datetime import datetime, timedelta
@@ -40,7 +40,7 @@ def _flatten_columns(data: pd.DataFrame | pd.Series) -> pd.DataFrame | pd.Series
 
 
 class EntsoeInterface:
-    """Fetch country-level ENTSO-E load, generation and capacity data."""
+    """Fetch area-level ENTSO-E load, generation and capacity data."""
 
     def __init__(self, api_key: str, cache_dir: Path | None = None):
         EntsoePandasClient = _require_entsoe_client()
@@ -49,17 +49,17 @@ class EntsoeInterface:
 
     def _cache_path(
         self,
-        country: str,
+        area: str,
         start: datetime,
         end: datetime,
         dataset: str,
     ) -> Path:
-        country = country.upper()
+        area = area.upper()
         # installed capacity is published per year, so it is cached per year
         if dataset == "capacity":
-            return self.cache_dir / f"{country}_{start.year}" / f"{dataset}.csv"
+            return self.cache_dir / f"{area}_{start.year}" / f"{dataset}.csv"
         period = f"{start:%Y%m%d}_{end:%Y%m%d}"
-        return self.cache_dir / f"{country}_{period}" / f"{dataset}.csv"
+        return self.cache_dir / f"{area}_{period}" / f"{dataset}.csv"
 
     def _read_cache(
         self,
@@ -123,16 +123,16 @@ class EntsoeInterface:
             return ts.tz_localize("UTC")
         return ts.tz_convert("UTC")
 
-    def get_country_demand(
+    def get_area_demand(
         self,
         start: datetime,
         end: datetime,
-        country: str,
+        area: str,
         timestep: timedelta,
         use_cache: bool = True,
     ) -> pd.Series:
-        country = country.upper()
-        cache_path = self._cache_path(country, start, end, "demand")
+        area = area.upper()
+        cache_path = self._cache_path(area, start, end, "demand")
         if use_cache:
             cached = self._read_cache(cache_path)
             if cached is not None:
@@ -143,11 +143,11 @@ class EntsoeInterface:
                     end,
                 )
 
-        logger.info(f"querying ENTSO-E load for {country}")
+        logger.info(f"querying ENTSO-E load for {area}")
         start_ts = self._to_utc_timestamp(start)
         end_ts = self._to_utc_timestamp(end)
         load = _flatten_columns(
-            self.client.query_load(country, start=start_ts, end=end_ts)
+            self.client.query_load(area, start=start_ts, end=end_ts)
         )
         if isinstance(load, pd.Series):
             load_series = load
@@ -157,7 +157,7 @@ class EntsoeInterface:
             load_series = load.iloc[:, 0]
         else:
             raise AssumeException(
-                f"Unexpected ENTSO-E load format for {country}: "
+                f"Unexpected ENTSO-E load format for {area}: "
                 f"columns={list(load.columns)}"
             )
 
@@ -170,16 +170,16 @@ class EntsoeInterface:
         demand = self._ensure_unique_index(self._to_naive_index(demand))
         return self._slice_to_period(demand, start, end)
 
-    def get_country_generation(
+    def get_area_generation(
         self,
         start: datetime,
         end: datetime,
-        country: str,
+        area: str,
         timestep: timedelta,
         use_cache: bool = True,
     ) -> pd.DataFrame:
-        country = country.upper()
-        cache_path = self._cache_path(country, start, end, "generation")
+        area = area.upper()
+        cache_path = self._cache_path(area, start, end, "generation")
         if use_cache:
             # generation must stay a DataFrame even when the cached file has a
             # single column (downstream code relies on generation.columns)
@@ -194,11 +194,11 @@ class EntsoeInterface:
                     end,
                 )
 
-        logger.info(f"querying ENTSO-E generation for {country}")
+        logger.info(f"querying ENTSO-E generation for {area}")
         start_ts = self._to_utc_timestamp(start)
         end_ts = self._to_utc_timestamp(end)
         generation = self.client.query_generation(
-            country, start=start_ts, end=end_ts, nett=True
+            area, start=start_ts, end=end_ts, nett=True
         )
         if isinstance(generation, pd.Series):
             generation = generation.to_frame()
@@ -216,28 +216,40 @@ class EntsoeInterface:
         self,
         start: datetime,
         end: datetime,
-        country: str,
+        area: str,
         use_cache: bool = True,
     ) -> pd.Series:
-        country = country.upper()
-        cache_path = self._cache_path(country, start, end, "capacity")
+        area = area.upper()
+        cache_path = self._cache_path(area, start, end, "capacity")
         if use_cache:
             cached = self._read_cache(cache_path, parse_dates=False)
             if cached is not None:
                 return cached
 
-        logger.info(f"querying ENTSO-E installed capacity for {country}")
+        logger.info(f"querying ENTSO-E installed capacity for {area}")
         start_ts = self._to_utc_timestamp(start)
         end_ts = self._to_utc_timestamp(end)
-        capacity = self.client.query_installed_generation_capacity(
-            country, start=start_ts, end=end_ts
-        )
+        try:
+            capacity = self.client.query_installed_generation_capacity(
+                area, start=start_ts, end=end_ts
+            )
+        except Exception as exc:
+            if type(exc).__name__ != "NoMatchingDataError":
+                raise
+            # ENTSO-E does not publish installed capacity for every bidding zone
+            # (e.g. the IT_* and SE_* zones); aggregate_by_technology then falls
+            # back to the observed peak generation per technology
+            logger.warning(
+                f"no installed capacity published for {area} in {start.year}, "
+                "using peak generation as capacity"
+            )
+            return pd.Series(dtype=float)
         if isinstance(capacity, pd.Series):
             capacity = capacity.to_frame().T
         capacity = _flatten_columns(capacity)
         if capacity.empty:
             raise AssumeException(
-                f"No installed capacity data returned for {country} in {start.year}"
+                f"No installed capacity data returned for {area} in {start.year}"
             )
 
         # use the capacity valid on 1 January of the start year, else the latest

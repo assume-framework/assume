@@ -21,7 +21,7 @@ Developers
 ----------
 The project is :doc:`developed by <developers>`
 a collaborative team of researchers from INATECH at the University of Freiburg,
-IISM at Karlsruhe Institute of Technology, Fraunhofer Institute for Systems and Innovation Research,
+WIN at Karlsruhe Institute of Technology, Fraunhofer Institute for Systems and Innovation Research (ISI),
 Fraunhofer Institution for Energy Infrastructures and Geothermal Energy,
 and FH Aachen - University of Applied Sciences.
 Each contributor brings valuable expertise in electricity market modeling, deep reinforcement learning,
@@ -75,6 +75,7 @@ User Guide
 ==========
 
 * :doc:`market_config`
+* :doc:`conventions`
 * :doc:`market_mechanism`
 * :doc:`scenario_loader`
 * :doc:`outputs`
@@ -97,6 +98,7 @@ User Guide
    :caption: User Guide
 
    market_config
+   conventions
    market_mechanism
    scenario_loader
    outputs

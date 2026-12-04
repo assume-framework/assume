@@ -5,6 +5,7 @@
 import logging
 from datetime import timedelta
 
+import pandas as pd
 import pypsa
 from dateutil import rrule as rr
 
@@ -41,7 +42,11 @@ def load_pypsa(
         marketdesign (list[MarketConfig]): description of the market design which will be used with the scenario
     """
     index = network.snapshots
-    index.freq = index.inferred_freq
+    if index.freq is None:
+        raise ValueError(
+            "PyPSA network snapshots have no frequency set. This may be caused by "
+            "missing frequency metadata; restore snapshots.freq before loading."
+        )
     start = index[0]
     end = index[-1]
     simulation_id = f"{scenario}_{study_case}"
@@ -86,8 +91,29 @@ def load_pypsa(
 
         max_power = generator.max_power or 1000
         # if p_nom is not set, generator.p_nom_extendable must be
-        ramp_up = generator.ramp_limit_start_up * max_power
-        ramp_down = generator.ramp_limit_shut_down * max_power
+        # ramps in PyPSA are per unit of the nominal power p_nom (which becomes max_power in ASSUME) and per snapshot
+        # we convert to MW/min here by dividing through the PyPSA network_timesteps timedelta to get MW/min, which is what PowerPlant expects.
+        # ramp = (% of capacity in MW per snapshot) * (capacity in MW) / (snapshot duration in minutes) = MW/min
+        ramp_up = (
+            generator.ramp_limit_up
+            * max_power
+            / (pd.Timedelta(index.freq).total_seconds() / 60)
+        )
+        ramp_down = (
+            generator.ramp_limit_down
+            * max_power
+            / (pd.Timedelta(index.freq).total_seconds() / 60)
+        )
+        # Known limitation: a zero ramp in PyPSA means no ramping allowed, while a zero ramp in ASSUME gets translated to None in PowerPlant and means no ramping limit.
+        # A nan in PyPSA means no ramping limit and correctly gets translated to None in PowerPlant as well.
+        ramp_up = None if pd.isna(ramp_up) else ramp_up
+        ramp_down = None if pd.isna(ramp_down) else ramp_down
+        min_operating_time = (generator.min_up_time or 1) * (
+            pd.Timedelta(index.freq).total_seconds() / 3600
+        )
+        min_down_time = (generator.min_down_time or 1) * (
+            pd.Timedelta(index.freq).total_seconds() / 3600
+        )
         world.add_unit(
             generator.name,
             unit_type,
@@ -102,10 +128,10 @@ def load_pypsa(
                 "node": generator.node,
                 "efficiency": 1,  # do not use generator.efficiency as it is respected in marginal_cost,
                 "fuel_type": generator.carrier,
-                "ramp_up": ramp_up,
-                "ramp_down": ramp_down,
-                "min_operating_time": generator.min_up_time or 1,
-                "min_down_time": generator.min_down_time or 1,
+                "ramp_up": ramp_up,  # MW/min
+                "ramp_down": ramp_down,  # MW/min
+                "min_operating_time": min_operating_time,
+                "min_down_time": min_down_time,
             },
             PowerplantForecaster(
                 index,

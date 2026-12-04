@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: ASSUME Developers
 #
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: MIT
 
 import logging
 import os
@@ -20,6 +20,7 @@ from assume.common.market_objects import MarketConfig, MarketProduct
 from assume.scenario.entsoe_helper.client import EntsoeInterface
 from assume.scenario.entsoe_helper.fuel_prices import InstratFuelPrices
 from assume.scenario.entsoe_helper.mappings import (
+    BIDDING_ZONE_LOCATIONS,
     COUNTRY_LOCATIONS,
     DEFAULT_BLOCK_SIZE_MW,
     DEFAULT_BLOCK_SIZES_MW,
@@ -44,7 +45,7 @@ def load_entsoe(
     study_case: str,
     start: datetime,
     end: datetime,
-    countries: list[str],
+    areas: list[str],
     marketdesign: list[MarketConfig],
     bidding_strategies: dict[str, dict[str, str]],
     timestep: timedelta = timedelta(hours=1),
@@ -59,7 +60,8 @@ def load_entsoe(
     save_frequency_hours: int = 48,
 ):
     """
-    Initialize a country-level scenario from the ENTSO-E Transparency Platform.
+    Initialize a country- or bidding-zone-level scenario from the ENTSO-E
+    Transparency Platform.
 
     Requires ``pip install 'assume-framework[entsoe]'`` and an API key from
     https://transparency.entsoe.eu/ (``ENTSOE_API_KEY`` env var or ``api_key``).
@@ -70,7 +72,8 @@ def load_entsoe(
         study_case (str): study case name
         start (datetime): simulation start
         end (datetime): simulation end
-        countries (list[str]): ISO country codes, e.g. ``["DE", "FR"]``
+        areas (list[str]): ISO country codes or ENTSO-E bidding-zone names as
+            used by entsoe-py, e.g. ``["DE", "FR"]`` or ``["DE_LU", "DK_1"]``
         marketdesign (list[MarketConfig]): market design for the simulation
         bidding_strategies (dict): bidding strategies per fuel or technology key
         timestep (timedelta): simulation time step (e.g. 15 min or 1 h)
@@ -90,7 +93,7 @@ def load_entsoe(
         use_instrat_fuel_prices (bool): fetch coal, gas and CO2 from instrat.pl
         demand_proxy (str): demand to be served, either ``"load"`` (actual
             load) or ``"generation"`` (total realised generation of the
-            country). The latter includes net exports and excludes net
+            selected area). The latter includes net exports and excludes net
             imports, which matters for an island market that follows the
             realised generation profiles. Defaults to ``"load"``.
         save_frequency_hours (int): database save interval (48 h as in the CSV
@@ -100,15 +103,15 @@ def load_entsoe(
         raise AssumeException(
             f"demand_proxy must be 'load' or 'generation', got {demand_proxy!r}"
         )
-    if not countries:
-        countries = ["DE"]
+    if not areas:
+        areas = ["DE"]
     if not timestep:
         timestep = timedelta(hours=1)
 
-    countries = [country.upper() for country in countries]
+    areas = [area.upper() for area in areas]
     index = pd.date_range(start=start, end=end, freq=timestep)
     simulation_id = f"{scenario}_{study_case}"
-    logger.info(f"loading ENTSO-E scenario {simulation_id} with {countries}")
+    logger.info(f"loading ENTSO-E scenario {simulation_id} with {areas}")
 
     api_key = api_key or os.getenv("ENTSOE_API_KEY") or os.getenv("ENTSOE")
     if not api_key:
@@ -142,30 +145,28 @@ def load_entsoe(
     for market_config in marketdesign:
         world.add_market(mo_id, market_config)
 
-    for country in countries:
-        logger.info(f"loading ENTSO-E data for {country}")
-        demand = entsoe.get_country_demand(
-            start, end, country, timestep, use_cache=use_cache
-        )
+    for area in areas:
+        logger.info(f"loading ENTSO-E data for {area}")
+        demand = entsoe.get_area_demand(start, end, area, timestep, use_cache=use_cache)
         # fill gaps in the load series so every simulation hour has a value
         demand = demand.reindex(index).ffill().bfill()
-        generation = entsoe.get_country_generation(
-            start, end, country, timestep, use_cache=use_cache
+        generation = entsoe.get_area_generation(
+            start, end, area, timestep, use_cache=use_cache
         )
-        capacity = entsoe.get_installed_capacity(
-            start, end, country, use_cache=use_cache
-        )
+        capacity = entsoe.get_installed_capacity(start, end, area, use_cache=use_cache)
         technologies = entsoe.aggregate_by_technology(capacity, generation)
         if demand_proxy == "generation":
             demand = _total_generation(technologies, index)
-        # countries without a known centroid get (0, 0)
-        location = COUNTRY_LOCATIONS.get(country, (0.0, 0.0))
+        # areas without a known centroid get (0, 0)
+        location = COUNTRY_LOCATIONS.get(
+            area, BIDDING_ZONE_LOCATIONS.get(area, (0.0, 0.0))
+        )
 
-        world.add_unit_operator(f"demand_{country}")
+        world.add_unit_operator(f"demand_{area}")
         world.add_unit(
-            f"demand_{country}",
+            f"demand_{area}",
             "demand",
-            f"demand_{country}",
+            f"demand_{area}",
             {
                 "min_power": 0,
                 # demand units use a negative power convention in ASSUME, so
@@ -174,12 +175,12 @@ def load_entsoe(
                 "bidding_strategies": bidding_strategies["demand"],
                 "technology": "demand",
                 "location": location,
-                "node": country,
+                "node": area,
             },
             DemandForecaster(index, demand=-abs(demand)),
         )
 
-        world.add_unit_operator(f"generation_{country}")
+        world.add_unit_operator(f"generation_{area}")
         for tech, tech_data in technologies.items():
             mapping = tech_data["mapping"]
             total_capacity = tech_data["capacity_mw"]
@@ -191,7 +192,7 @@ def load_entsoe(
             if mapping.unit_type == "storage":
                 _add_storage_units(
                     world,
-                    country,
+                    area,
                     tech,
                     mapping,
                     total_capacity,
@@ -204,7 +205,7 @@ def load_entsoe(
             elif mapping.variable:
                 _add_variable_unit(
                     world,
-                    country,
+                    area,
                     tech,
                     mapping,
                     total_capacity,
@@ -216,7 +217,7 @@ def load_entsoe(
             else:
                 _add_blocked_units(
                     world,
-                    country,
+                    area,
                     tech,
                     mapping,
                     total_capacity,
@@ -302,7 +303,7 @@ def _build_api_fuel_prices(
 
 def _add_variable_unit(
     world,
-    country,
+    area,
     tech,
     mapping,
     total_capacity,
@@ -316,9 +317,9 @@ def _add_variable_unit(
 
     fuel_price = DEFAULT_RENEWABLE_FUEL_PRICES.get(tech, 0.0)
     world.add_unit(
-        f"generation_{country}_{tech}",
+        f"generation_{area}_{tech}",
         "power_plant",
-        f"generation_{country}",
+        f"generation_{area}",
         {
             "min_power": 0,
             "max_power": total_capacity,
@@ -326,7 +327,7 @@ def _add_variable_unit(
             "technology": tech,
             "emission_factor": _emission_factor(mapping.bidding_key),
             "location": location,
-            "node": country,
+            "node": area,
         },
         PowerplantForecaster(
             index,
@@ -338,7 +339,7 @@ def _add_variable_unit(
 
 def _add_blocked_units(
     world,
-    country,
+    area,
     tech,
     mapping,
     total_capacity,
@@ -375,7 +376,7 @@ def _add_blocked_units(
             "fuel_type": _powerplant_fuel_type(mapping.bidding_key),
             "emission_factor": _emission_factor(mapping.bidding_key),
             "location": location,
-            "node": country,
+            "node": area,
         }
         if efficiency is not None:
             params["efficiency"] = efficiency
@@ -394,9 +395,9 @@ def _add_blocked_units(
                 co2_prices,
             )
             world.add_unit(
-                f"generation_{country}_{tech}_{block_idx}",
+                f"generation_{area}_{tech}_{block_idx}",
                 "power_plant",
-                f"generation_{country}",
+                f"generation_{area}",
                 _unit_params(block_capacity),
                 PowerplantForecaster(
                     index,
@@ -414,9 +415,9 @@ def _add_blocked_units(
             mapping.bidding_key, block_price, co2_prices
         )
         world.add_unit(
-            f"generation_{country}_{tech}_{block_idx}",
+            f"generation_{area}_{tech}_{block_idx}",
             "power_plant",
-            f"generation_{country}",
+            f"generation_{area}",
             _unit_params(block_capacity),
             PowerplantForecaster(
                 index,
@@ -428,7 +429,7 @@ def _add_blocked_units(
 
 def _add_storage_units(
     world,
-    country,
+    area,
     tech,
     mapping,
     total_capacity,
@@ -449,9 +450,9 @@ def _add_storage_units(
     for block_idx, block_capacity in enumerate(blocks, start=1):
         # charging power is negative in ASSUME; energy capacity = power * hours
         world.add_unit(
-            f"storage_{country}_{tech}_{block_idx}",
+            f"storage_{area}_{tech}_{block_idx}",
             "storage",
-            f"generation_{country}",
+            f"generation_{area}",
             {
                 "max_power_charge": -abs(block_capacity),
                 "max_power_discharge": block_capacity,
@@ -466,7 +467,7 @@ def _add_storage_units(
                 "bidding_strategies": bidding_strategies[mapping.bidding_key],
                 "technology": tech,
                 "location": location,
-                "node": country,
+                "node": area,
             },
             UnitForecaster(index, availability=1),
         )
@@ -476,10 +477,10 @@ if __name__ == "__main__":
     db_uri = "postgresql://assume:assume@localhost:5432/assume"
     world = World(database_uri=db_uri)
     scenario = "entsoe"
-    countries = os.getenv("ENTSOE_COUNTRIES", "DE").split(",")
-    countries = [country.strip() for country in countries if country.strip()]
+    areas = os.getenv("ENTSOE_AREAS", "DE_LU, DK_1, DK_2").split(",")
+    areas = [area.strip() for area in areas if area.strip()]
     year = int(os.getenv("ENTSOE_YEAR", "2024"))
-    study_case = f"{'_'.join(countries)}_{year}"
+    study_case = f"{'_'.join(areas)}_{year}"
 
     start = datetime(year, 1, 1)
     timestep = timedelta(hours=1)  # e.g. timedelta(minutes=15) or timedelta(hours=1)
@@ -523,7 +524,7 @@ if __name__ == "__main__":
         study_case,
         start,
         end,
-        countries,
+        areas,
         marketdesign,
         bidding_strategies,
         timestep,

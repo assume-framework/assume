@@ -160,6 +160,7 @@ class DSMFlex:
 
             component_instance = component_class(
                 time_steps=self.model.time_steps,
+                simulation_timestep=self.index.freq,
                 **component_data,
             )
 
@@ -1321,7 +1322,7 @@ class DSMFlex:
             return False
 
         try:
-            current_step = self.index._get_idx_from_date(current_time)
+            current_step = self.index.get_idx_from_date(current_time)
         except (KeyError, ValueError, AttributeError, TypeError) as e:
             logger.debug(
                 "Could not map %s to index step: %s. Skipping re-optimisation.",

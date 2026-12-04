@@ -29,16 +29,44 @@
       "email": "manish.khanra@isi.fraunhofer.de",
       "name": "Manish Khanra",
       "affiliation": "https://ror.org/03vyq6t71"
+    },
+    {
+      "@id": "https://orcid.org/0009-0007-3644-9714",
+      "@type": "Person",
+      "email": "marie.thederan@kit.edu",
+      "name": "Marie Thederan",
+      "affiliation": "https://ror.org/04t3en479"
+    },
+    {
+      "@id": "https://orcid.org/0009-0000-6601-9677",
+      "@type": "Person",
+      "email": "finn.reinecke@inatech.uni-freiburg.de",
+      "name": "Finn Reinecke",
+      "affiliation": "https://ror.org/0245cg223"
+    },
+    {
+      "@id": "https://orcid.org/0009-0005-4103-4105",
+      "@type": "Person",
+      "email": "raskob@fh-aachen.de",
+      "name": "Jannik Raskob",
+      "affiliation": "https://ror.org/04tqgg260"
+    },
+    {
+      "@id": "https://orcid.org/0009-0007-5260-0816",
+      "@type": "Person",
+      "email": "gunter.grimm@inatech.uni-freiburg.de",
+      "name": "Gunter Grimm",
+      "affiliation": "https://ror.org/0245cg223"
     }
   ],
   "identifier": "https://doi.org/10.5281/zenodo.8088760",
   "codeRepository": "https://github.com/assume-framework/assume/",
   "datePublished": "2024-11-15",
-  "dateModified": "2025-11-12",
+  "dateModified": "2026-12-02",
   "dateCreated": "2024-11-13",
   "description": "ASSUME - Agent-based Simulation for Studying and Understanding Market Evolution",
   "keywords": "agent-based, energy market, simulation, reinforcement learning, bidding",
   "license": "https://spdx.org/licenses/MIT.html",
   "name": "ASSUME",
-  "version": "v0.5.5"
+  "version": "v0.7.0"
 }
