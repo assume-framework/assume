@@ -82,9 +82,10 @@ def test_component_meta_is_captured(plant):
 
     assert all(row["unit"] == plant.id for row in meta)
     by_key = {(s["technology"], s["parameter"]): s["value"] for s in meta}
-    assert by_key[("electrolyser", "component_class")] == "Electrolyser"
+    assert {"electrolyser", "dri_plant", "eaf"} == {tech for tech, _ in by_key}
     assert by_key[("electrolyser", "max_power")] == 100
-    assert by_key[("eaf", "component_class")] == "ElectricArcFurnace"
+    # only numeric parameters, so the value column keeps a numeric type
+    assert all(isinstance(row["value"], (int, float)) for row in meta)
 
 
 def test_flex_dispatch_is_added_after_flex_optimisation(plant):

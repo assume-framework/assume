@@ -150,9 +150,8 @@ Technical specification
 -----------------------
 
 ``dsm_component_meta`` holds one row per unit, technology and scalar parameter of that technology
-(rated powers, capacities, efficiencies, specific consumptions, ...), plus the name of
-the component class as ``component_class``. It is sent once at the start of the
-simulation, together with the other unit meta data.
+(rated powers, capacities, efficiencies, specific consumptions, ...). It is sent once
+at the start of the simulation, together with the other unit meta data.
 
 DatabaseMaintenance Class
 ==========================

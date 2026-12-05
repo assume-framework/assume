@@ -1900,19 +1900,10 @@ class DSMFlex:
         """Store the technical specification of every component block of *instance*.
 
         The specification covers all scalar Pyomo parameters of each technology block
-        (capacities, efficiencies, power limits, ...) plus the component class name.
+        (capacities, efficiencies, power limits, ...), so every value is numeric.
         """
         meta = []
         for technology, block in instance.dsm_blocks.items():
-            component = self.components.get(technology)
-            meta.append(
-                {
-                    "unit": self.id,
-                    "technology": technology,
-                    "parameter": "component_class",
-                    "value": type(component).__name__,
-                }
-            )
             for param in block.component_objects(pyo.Param, descend_into=False):
                 if param.is_indexed():
                     continue
