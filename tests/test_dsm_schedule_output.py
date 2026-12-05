@@ -21,17 +21,17 @@ def plant(dsm_components):  # noqa: F811
     return create_steel_plant(dsm_components, "cost_based_load_shift")
 
 
-def _by_key(dispatch):
-    return {(d["technology"], d["variable"]): d for d in dispatch}
+def _by_key(schedule):
+    return {(d["technology"], d["variable"]): d for d in schedule}
 
 
-def test_baseline_dispatch_is_captured_per_technology(plant):
-    dispatch = _by_key(plant.get_component_schedule(plant.index[0], plant.index[-1]))
+def test_baseline_schedule_is_captured_per_technology(plant):
+    schedule = _by_key(plant.get_component_schedule(plant.index[0], plant.index[-1]))
 
     assert {"electrolyser", "dri_plant", "eaf", "unit"} == {
-        tech for tech, _ in dispatch
+        tech for tech, _ in schedule
     }
-    for entry in dispatch.values():
+    for entry in schedule.values():
         assert entry["unit"] == plant.id
         assert len(entry["time"]) == len(entry["baseline"]) == len(plant.index)
         # no flexible operation determined yet
@@ -40,41 +40,41 @@ def test_baseline_dispatch_is_captured_per_technology(plant):
     # the technology schedules add up to the total power requirement of the unit
     power = sum(
         entry["baseline"]
-        for (tech, var), entry in dispatch.items()
+        for (tech, var), entry in schedule.items()
         if var == "power_in" and tech != "unit"
     )
     np.testing.assert_allclose(power, plant.opt_power_requirement.data, atol=1e-6)
 
     # unit-level series are captured under the pseudo technology "unit"
     np.testing.assert_allclose(
-        dispatch[("unit", "total_power_input")]["baseline"],
+        schedule[("unit", "total_power_input")]["baseline"],
         plant.opt_power_requirement.data,
         atol=1e-6,
     )
     np.testing.assert_allclose(
-        dispatch[("unit", "variable_cost")]["baseline"],
+        schedule[("unit", "variable_cost")]["baseline"],
         plant.variable_cost_series.data,
         atol=1e-6,
     )
     # the electricity price is captured at solve time
     np.testing.assert_allclose(
-        dispatch[("unit", "electricity_price")]["baseline"],
+        schedule[("unit", "electricity_price")]["baseline"],
         plant.forecaster.electricity_price,
         atol=1e-6,
     )
 
 
-def test_dispatch_carries_variable_metadata(plant):
-    dispatch = _by_key(plant.get_component_schedule(plant.index[0], plant.index[-1]))
+def test_schedule_carries_variable_metadata(plant):
+    schedule = _by_key(plant.get_component_schedule(plant.index[0], plant.index[-1]))
 
-    assert dispatch[("electrolyser", "power_in")]["carrier"] == "electricity"
-    assert dispatch[("electrolyser", "power_in")]["direction"] == "in"
-    assert dispatch[("electrolyser", "power_in")]["unit_of_measure"] == "MW"
-    assert dispatch[("electrolyser", "hydrogen_out")]["carrier"] == "hydrogen"
-    assert dispatch[("electrolyser", "hydrogen_out")]["direction"] == "out"
-    assert dispatch[("eaf", "steel_output")]["carrier"] == "steel"
-    assert dispatch[("eaf", "operating_cost")]["direction"] == "cost"
-    assert dispatch[("unit", "electricity_price")]["direction"] == "price"
+    assert schedule[("electrolyser", "power_in")]["carrier"] == "electricity"
+    assert schedule[("electrolyser", "power_in")]["direction"] == "in"
+    assert schedule[("electrolyser", "power_in")]["unit_of_measure"] == "MW"
+    assert schedule[("electrolyser", "hydrogen_out")]["carrier"] == "hydrogen"
+    assert schedule[("electrolyser", "hydrogen_out")]["direction"] == "out"
+    assert schedule[("eaf", "steel_output")]["carrier"] == "steel"
+    assert schedule[("eaf", "operating_cost")]["direction"] == "cost"
+    assert schedule[("unit", "electricity_price")]["direction"] == "price"
 
 
 def test_component_meta_is_captured(plant):
@@ -88,13 +88,13 @@ def test_component_meta_is_captured(plant):
     assert all(isinstance(row["value"], (int, float)) for row in meta)
 
 
-def test_flex_dispatch_is_added_after_flex_optimisation(plant):
+def test_flex_schedule_is_added_after_flex_optimisation(plant):
     plant.determine_optimal_operation_with_flex()
-    dispatch = _by_key(plant.get_component_schedule(plant.index[0], plant.index[-1]))
+    schedule = _by_key(plant.get_component_schedule(plant.index[0], plant.index[-1]))
 
     # the load shift variables are only part of the flexible optimisation
     flex_only = {"load_shift_pos", "load_shift_neg"}
-    for (_, variable), entry in dispatch.items():
+    for (_, variable), entry in schedule.items():
         assert not np.isnan(entry["flex"]).any()
         if variable in flex_only:
             assert np.isnan(entry["baseline"]).all()
@@ -102,7 +102,7 @@ def test_flex_dispatch_is_added_after_flex_optimisation(plant):
             assert not np.isnan(entry["baseline"]).any()
 
 
-def test_dispatch_is_sliced_to_requested_window(plant):
+def test_schedule_is_sliced_to_requested_window(plant):
     start, end = plant.index[4], plant.index[9]
     entry = _by_key(plant.get_component_schedule(start, end))[("eaf", "power_in")]
 

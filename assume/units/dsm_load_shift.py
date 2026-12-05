@@ -1952,7 +1952,7 @@ class DSMFlex:
             ``unit_of_measure``, ``time`` and the arrays ``baseline`` and ``flex``.
             ``flex`` is NaN as long as no flexible operation was determined.
         """
-        dispatch = []
+        schedule = []
         times = self.index.get_date_list(start, end)
         not_determined = FastSeries(index=self.index, value=float("nan"))
         for (technology, variable), modes in getattr(
@@ -1972,16 +1972,16 @@ class DSMFlex:
             }
             for mode in ("baseline", "flex"):
                 entry[mode] = modes.get(mode, not_determined).loc[start:end]
-            dispatch.append(entry)
-        return dispatch
+            schedule.append(entry)
+        return schedule
 
 
 # ----------------------------------------------------------------------
-# Metadata registries for the DSM dispatch output
+# Metadata registries for the DSM schedule output
 # ----------------------------------------------------------------------
 
 # Name of the pseudo technology under which unit-level (model) series such as
-# ``total_power_input`` or ``variable_cost`` appear in the DSM dispatch output.
+# ``total_power_input`` or ``variable_cost`` appear in the DSM schedule output.
 UNIT_LEVEL_TECHNOLOGY = "unit"
 
 # Metadata of the schedule variables written to the ``dsm_schedule`` output:
