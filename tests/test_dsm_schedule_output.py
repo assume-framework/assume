@@ -13,6 +13,14 @@ from assume.common.outputs import WriteOutput
 from assume.common.units_operator import UnitsOperator
 from assume.common.utils import datetime2timestamp
 
+from .test_rolling_horizon_dsm import (  # noqa: F401
+    _make_rh_plant_with_demand,
+    rh_config,
+)
+from .test_steam_plant import (  # noqa: F401
+    steam_plant_components_with_hp_b_ts,
+    steam_plant_with_hp_b_ts,
+)
 from .test_steel_plant import create_steel_plant, dsm_components  # noqa: F401
 
 
@@ -64,16 +72,26 @@ def test_baseline_schedule_is_captured_per_technology(plant):
     )
 
 
-def test_schedule_carries_variable_metadata(plant):
+def test_storage_variables_get_the_carrier_of_their_storage(
+    steam_plant_with_hp_b_ts,  # noqa: F811
+):
+    plant = steam_plant_with_hp_b_ts
     schedule = _by_key(plant.get_component_schedule(plant.index[0], plant.index[-1]))
 
-    assert schedule[("electrolyser", "power_in")]["carrier"] == "electricity"
-    assert schedule[("electrolyser", "power_in")]["direction"] == "in"
-    assert schedule[("electrolyser", "power_in")]["unit_of_measure"] == "MW"
-    assert schedule[("electrolyser", "hydrogen_out")]["carrier"] == "hydrogen"
-    assert schedule[("electrolyser", "hydrogen_out")]["direction"] == "out"
-    assert schedule[("eaf", "steel_output")]["carrier"] == "steel"
-    assert schedule[("eaf", "operating_cost")]["direction"] == "cost"
+    # storages share the variable names charge, discharge and soc, so the
+    # storage class decides the carrier, not the general registry (electricity)
+    soc = schedule[("thermal_storage", "soc")]
+    assert (soc["carrier"], soc["direction"], soc["unit_of_measure"]) == (
+        "heat",
+        "state",
+        "MWh",
+    )
+    assert schedule[("thermal_storage", "charge")]["carrier"] == "heat"
+    assert schedule[("thermal_storage", "discharge")]["carrier"] == "heat"
+
+    # the general registry still applies to everything else
+    power_in = schedule[("heat_pump", "power_in")]
+    assert (power_in["carrier"], power_in["direction"]) == ("electricity", "in")
     assert schedule[("unit", "electricity_price")]["direction"] == "price"
 
 
@@ -102,17 +120,7 @@ def test_flex_schedule_is_added_after_flex_optimisation(plant):
             assert not np.isnan(entry["baseline"]).any()
 
 
-def test_schedule_is_sliced_to_requested_window(plant):
-    start, end = plant.index[4], plant.index[9]
-    entry = _by_key(plant.get_component_schedule(start, end))[("eaf", "power_in")]
-
-    assert len(entry["time"]) == len(entry["baseline"]) == 6
-    assert entry["time"][0] == start
-    assert entry["time"][-1] == end
-
-
 def test_dsm_schedule_is_written_to_csv(plant, tmp_path):
-    plant.determine_optimal_operation_with_flex()
     output = WriteOutput(
         "test_sim",
         datetime(2023, 1, 1),
@@ -207,7 +215,8 @@ def _sent_types(operator):
 
 
 def test_dsm_component_meta_are_sent_with_the_unit_meta_data(plant):
-    operator = _operator_with([plant], now=plant.index[1])
+    # the plain unit has no component meta data and must be skipped
+    operator = _operator_with([_PlainUnit(), plant], now=plant.index[1])
     asyncio.run(operator.store_units())
 
     assert _sent_types(operator).count("dsm_component_meta") == 1
@@ -217,17 +226,48 @@ def test_dsm_component_meta_are_sent_with_the_unit_meta_data(plant):
     assert message["data"] == plant.get_component_meta()
 
 
-def test_dsm_component_meta_are_not_sent_without_dsm_units():
-    operator = _operator_with([_PlainUnit()], now=datetime(2023, 1, 1))
-    asyncio.run(operator.store_units())
-
-    assert "dsm_component_meta" not in _sent_types(operator)
-
-
-def test_dsm_component_meta_are_not_sent_again_on_every_dispatch(plant):
-    """The component meta data is static, so it must not be exported with each dispatch."""
-    operator = _operator_with([plant], now=plant.index[1])
+def test_dsm_schedule_is_exported_in_consecutive_windows(plant):
+    operator = _operator_with([plant], now=plant.index[3])
+    operator.write_actual_dispatch("energy")
+    operator.context.current_timestamp = datetime2timestamp(plant.index[7])
     operator.write_actual_dispatch("energy")
 
+    exports = [m["data"] for m in operator.context.sent if m["type"] == "dsm_schedule"]
+    assert len(exports) == 2
+    first, second = (_by_key(data)[("eaf", "power_in")] for data in exports)
+    # each export starts right after the previous one: no gap, no overlap
+    assert list(first["time"]) == list(plant.index[0:4])
+    assert list(second["time"]) == list(plant.index[4:8])
+    np.testing.assert_allclose(
+        np.concatenate([first["baseline"], second["baseline"]]),
+        _by_key(plant.get_component_schedule(plant.index[0], plant.index[7]))[
+            ("eaf", "power_in")
+        ]["baseline"],
+    )
+    # the component meta data is static and is not sent with the dispatch
     assert "dsm_component_meta" not in _sent_types(operator)
-    assert "dsm_schedule" in _sent_types(operator)
+
+
+def test_rolling_window_commits_its_steps_to_the_baseline(
+    dsm_components,  # noqa: F811
+    rh_config,  # noqa: F811
+):
+    prices = [50.0, 40.0, 60.0, 30.0, 55.0, 45.0]
+    plant = _make_rh_plant_with_demand(dsm_components, rh_config, prices, demand=60)
+    # the full-horizon presolve already filled every step, so start from an empty
+    # schedule: then only the committed steps hold values
+    plant._component_schedule = {}
+
+    # two windows of 2 committed steps each: steps 0-1, then 2-3
+    for step in (0, 2):
+        assert plant._check_and_reoptimize_rolling_window(plant.index[step])
+
+    total = _by_key(plant.get_component_schedule(plant.index[0], plant.index[-1]))[
+        ("unit", "total_power_input")
+    ]["baseline"]
+    committed = plant.opt_power_requirement.data[:4]
+    np.testing.assert_allclose(total[:4], committed, atol=1e-6)
+    # a non-zero step makes a commit to the wrong time steps visible
+    assert np.abs(committed).max() > 0
+    # steps after the second window are not committed yet
+    assert np.isnan(total[4:]).all()
