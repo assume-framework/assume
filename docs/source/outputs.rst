@@ -110,14 +110,14 @@ When the outputs are stored in CSV files, the data is organized in a similar str
 .. _dsm-output-tables:
 
 DSM Output Tables
-=================
+-----------------
 
 The tables ``dsm_schedule`` and ``dsm_component_meta`` are written whenever demand-side units
 (steel plant, cement plant, hydrogen plant, steam plant, building) are part of the
 simulation.
 
 Planned schedule and realised dispatch
---------------------------------------
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``dsm_schedule`` holds the schedule the unit's own optimisation determined, **not** the
 realised dispatch after market clearing. If a bid is only partly accepted, the realised
@@ -130,7 +130,7 @@ operation. ``flex`` stays empty as long as the unit did not determine it, for ex
 rolling-horizon runs, where the committed windows are written to ``baseline``.
 
 Reported variables
-------------------
+~~~~~~~~~~~~~~~~~~
 
 Every non-binary variable of a technology block is reported, e.g. ``power_in``, material
 and fuel flows, ``co2_emission``, ``operating_cost`` or storage levels. The series of the
@@ -147,7 +147,7 @@ diagrams.
   Do not add it to those two again when aggregating fuel inputs.
 
 Technical specification
------------------------
+~~~~~~~~~~~~~~~~~~~~~~~
 
 ``dsm_component_meta`` holds one row per unit, technology and scalar parameter of that technology
 (rated powers, capacities, efficiencies, specific consumptions, ...). It is sent once
