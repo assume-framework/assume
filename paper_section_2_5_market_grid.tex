@@ -1,0 +1,261 @@
+% =====================================================================
+% Section 2.5 -- Electricity-market and transmission-grid assessment
+% Drop-in for Chapter 2 (methodology). Sectioning uses \section (=2.5) with
+% \subsection (=2.5.x); adjust the depth to match your document.
+% Citation keys are placeholders: \cite{assume}, \cite{flexable}, \cite{pypsa},
+% \cite{pypsa_de}, \cite{ariadne}, \cite{regelleistung}. Lines beginning with %
+% flag points to reconcile with Sections 2.3/2.4.
+% =====================================================================
+
+\section{Electricity-market and transmission-grid assessment}
+\label{sec:market-grid}
+
+The final stage of the framework feeds the sectoral investment and
+technology-adoption decisions (Section~\ref{sec:sectoral}) back into a detailed
+simulation of the German electricity market and transmission grid. Its purpose
+is twofold: to quantify how the industrial actors' revised electricity demand
+and bidding behaviour alter wholesale and balancing prices, and to assess the
+consequences for network congestion and redispatch. This closes the loop with
+the baseline simulation of Section~\ref{sec:baseline}, which supplied the price
+signals the actors responded to.
+
+\subsection{Model overview}
+\label{sec:market-grid:model}
+
+The market and grid simulations are carried out with the open-source
+agent-based framework \textsc{ASSUME} \cite{assume}. Every generator, storage
+unit, flexible load and cross-border interconnector is represented as an
+autonomous agent that submits bids to a sequence of market layers; a market
+operator clears each market, and a network operator subsequently performs
+redispatch. The physical system is a zonal representation of Germany with its
+neighbouring bidding zones, derived from the \textsc{PyPSA-Eur}/\textsc{PyPSA-DE}
+data set \cite{pypsa,pypsa_de}: the German transmission grid is reduced to a set
+of internal nodes connected by AC lines and HVDC links, with the remaining
+European zones represented as border nodes. Each milestone year
+(2030, 2035, 2040, 2045) is simulated as a full chronological year at hourly
+resolution using a common reference weather year (2019) for renewable
+availability and load profiles, so that pathways and years differ only in their
+installed capacities, demand and fuel/CO\textsubscript{2} assumptions and not in
+the underlying weather.
+
+\subsection{Market layers and market rules}
+\label{sec:market-grid:markets}
+
+Four market layers are modelled, cleared sequentially in the order in which they
+gate in the German day-ahead-minus-one (D-1) timeline
+(Table~\ref{tab:markets}). The design deliberately mirrors the real sequence:
+the automatic frequency restoration reserve (aFRR) \emph{capacity} auction gates
+first, before the day-ahead energy market, so that units must commit reserve
+before they know their energy schedule; the day-ahead energy market gates next;
+aFRR \emph{energy} (activation) and redispatch follow for the delivery day.
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{Modelled market layers and their clearing rules. The gate times are
+implementation parameters chosen to reproduce the day-ahead-1 procurement
+\emph{order} (Section~\ref{sec:market-grid:markets}), not exact market clock
+times.}
+\label{tab:markets}
+\begin{tabular}{@{}lllll@{}}
+\toprule
+Market & Product & Gate (D-1) & Clearing & Price unit \\
+\midrule
+Day-ahead energy (EOM)      & hourly            & 12:00 & uniform (pay-as-clear) & \euro/MWh \\
+aFRR capacity (pos \& neg)  & $6\times4$\,h blocks & 08:00 & pay-as-bid             & \euro/MW  \\
+aFRR energy (pos \& neg)    & hourly            & intraday & uniform (pay-as-clear) & \euro/MWh \\
+Redispatch                  & hourly, nodal     & evening  & cost-based (pay-as-bid) & \euro/MWh \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The day-ahead market is a uniform-price auction with offer prices bounded to the
+regulatory range ($-500$ to $3000$~\euro/MWh). The aFRR capacity products
+reproduce the German balancing-market design \cite{regelleistung}: they are
+procured once per day in six four-hour blocks, separately for the positive
+(upward) and negative (downward) directions, and settled pay-as-bid; the
+procured volume equals the exogenous transmission-system-operator (TSO)
+requirement, represented as an inelastic demand bid. aFRR energy is activated
+hourly and settled at a uniform (pay-as-clear) price in each direction. Primary
+reserve (FCR) is not modelled separately; the balancing representation is limited
+to aFRR. The absolute gate times in Table~\ref{tab:markets} are implementation
+parameters: they are set only to reproduce the real procurement \emph{order} ---
+aFRR capacity cleared the day before delivery, ahead of the day-ahead energy
+auction, so that units commit reserve before their energy schedule is known ---
+and are not intended as exact market clock times.
+
+Because the layers clear sequentially rather than through a single
+co-optimisation, reserve is offered from the flexibility that remains around a
+unit's energy position, with day-ahead energy taking priority. This is an
+intentional simplification that reflects the sequential organisation of the
+German markets and keeps each agent's problem tractable; its main consequence
+--- that reserve and energy are not jointly optimised --- is revisited in the
+discussion.
+
+\subsection{Bidding strategies}
+\label{sec:market-grid:bidding}
+
+The actors of interest share the market with the full set of pre-existing supply
+and flexibility agents. Rather than being dispatched by a central optimisation,
+each agent submits bids according to a rule-based, flexibility-oriented strategy:
+energy is offered close to its short-run marginal cost---or, for storage, the
+opportunity cost of its stored energy---while reserve products are priced at the
+opportunity cost of the capacity they withhold from the energy market. These
+bidding heuristics follow the approach of \cite{flexable}.
+
+\paragraph{Thermal generators.}
+In the day-ahead market each plant offers its available capacity at its
+short-run marginal cost, $c = (p_{\text{fuel}} + \mathit{ef}\cdot
+p_{\text{CO}_2})/\eta$, where $\eta$ is the net electrical efficiency,
+$\mathit{ef}$ the emission factor and $p$ the fuel and carbon prices. aFRR
+capacity is offered at the \emph{opportunity cost} of withholding the
+corresponding headroom, evaluated over a rolling foresight window as the forgone
+day-ahead margin net of the expected activation benefit; aFRR energy is offered
+at marginal cost in the upward direction and at the avoided fuel cost in the
+downward direction. Redispatch offers reflect the cost of ramping up or down
+from the committed schedule.
+
+\paragraph{Storage.}
+Pumped-hydro and battery units use a price-arbitrage heuristic in the day-ahead
+market: they discharge when the expected price exceeds a rolling average of
+recent prices and charge otherwise, with offer prices scaled by the rolling
+average and the charge/discharge efficiencies. Reserve capacity is offered at
+the opportunity cost of the forgone arbitrage, and aFRR energy at the arbitrage
+value implied by the day-ahead price forecast. The state of charge and the power
+limits are tracked consistently across all layers, so the same megawatt or
+megawatt-hour is never committed to two markets at once. In the simulated
+high-renewable systems the downward reserve requirement is met predominantly by
+storage, since thermal plants are frequently offline and cannot be throttled
+further; this is a physical feature of the deeply decarbonised cases rather than
+a modelling choice.
+
+\paragraph{Cross-border interconnectors.}
+Exchange with the neighbouring bidding zones is represented by the prescribed
+net-transfer schedules (converted to hourly resolution), assigned to the German
+border node of each interconnector. The two legs are treated asymmetrically. The
+\emph{import} leg is submitted to the day-ahead auction as a price-taking supply
+block whose offer price is the hourly marginal price of the connected
+neighbouring zone; being a supply order, it clears only when the German
+clearing price is at least that neighbour's price. Relative to offering imports
+at zero---which clears them unconditionally and drives the German price toward
+zero---this lets each import compete at its true opportunity cost: it no longer
+depresses the German price toward zero, and where an import is the marginal unit
+it sets the price at the neighbour's cost. The \emph{export} leg is submitted as
+inelastic demand at a high reservation price, so scheduled exports clear as
+must-serve withdrawals. A consequence is that realised imports are conditional
+on price and may fall below the prescribed schedule in hours when the German
+price drops below the neighbour's, whereas exports follow the schedule; the
+pricing therefore affects both price formation and realised import volumes.
+
+The foreign bidding zones themselves host no generation, load or exchange agent:
+each interconnector's injection and withdrawal are assigned to its \emph{German}
+border node, and the neighbouring zones are retained from the \textsc{PyPSA-DE}
+reduction only as network elements, so that the physical cross-border AC/DC paths
+---and the loop and transit flows they carry---remain represented in the dispatch
+and redispatch. Zones that do not share an interconnector with Germany therefore
+appear purely as topology and neither inject nor withdraw: Italy sits as a transit
+node between the French, Swiss and Austrian zones, while Spain is a radial stub on
+France that carries essentially no flow.
+% Imports carry the neighbour marginal price (per-interconnector, hourly); the
+% export leg is NOT re-priced (fixed high reservation price). Cross-reference 2.2
+% if the neighbour-price treatment is introduced there.
+
+\paragraph{Background demand.}
+All non-actor electricity demand enters as an inelastic, price-taking load
+following the pathway- and year-specific demand profile.
+
+\paragraph{Industrial actors.}
+The electricity requirements and demand-side flexibility of the steel, clinker
+and aviation/maritime actors --- as determined by the technology-adoption and
+investment decisions of Section~\ref{sec:sectoral} --- are added as demand
+agents in the market. Two representations are used, defined in
+Section~\ref{sec:market-grid:cases}.
+% Align the one-line description of the actor bid (willingness-to-pay / flexibility
+% band) with the formalisation given in Sections 2.3-2.4 to avoid duplication.
+
+\subsection{Transmission grid and redispatch assessment}
+\label{sec:market-grid:grid}
+
+The day-ahead market clears as a single German price zone and therefore ignores
+internal network constraints. The resulting generation, storage and cross-border
+schedules are passed to the network operator, which performs a nodal redispatch
+on the reduced transmission network. Redispatch is formulated as a linear
+optimal-power-flow problem (solved with a linear solver) that re-dispatches units
+up and down---holding the committed cross-border injections fixed as boundary
+conditions---to relieve line and link overloads at least cost, with a
+high-priced backup term ensuring feasibility. From each run we record the nodal
+up/down redispatch volumes and costs, the pre- and post-redispatch line
+loadings, and the induced renewable curtailment. Congestion is assessed from the
+change in line loadings between the uncongested day-ahead schedule and the
+redispatched schedule and from the spatial pattern of upward and downward
+redispatch; the associated redispatch energy and cost are reported as
+system-level congestion-management indicators.
+
+\subsection{Simulation cases and what is held fixed}
+\label{sec:market-grid:cases}
+
+The impact of the actors is identified through a controlled, two-stage
+comparison in which only the actors' demand and bids vary between runs.
+
+\begin{enumerate}
+\item \textbf{Baseline (no-actor) simulation.} For each pathway and milestone
+year, the system is simulated with all generation, storage, background demand
+and cross-border assumptions taken from the Ariadne pathway \cite{ariadne} and
+no actor-specific electricity demand. This establishes the reference day-ahead
+and balancing prices and the reference grid state, and supplies the price
+signals used by the sectoral models (Section~\ref{sec:baseline}).
+
+\item \textbf{Actor cases.} The identical system is then re-simulated with the
+industrial actors' revised electricity demand and bids inserted; the generation
+fleet, network topology, cross-border schedules and all background demand are
+held \emph{fixed} at their baseline values. Any difference in prices, dispatch,
+congestion or redispatch is therefore attributable to the actors alone.
+\end{enumerate}
+
+Each actor case is run under two \emph{bidding treatments}:
+\begin{itemize}
+\item a \emph{price-taking} treatment, in which the actor's electricity demand
+enters as a fixed, inelastic load; and
+\item a \emph{price-responsive} (bidding) treatment, in which the same demand is
+submitted as price--volume bids expressing the willingness-to-pay and
+operational flexibility implied by the actors' technology and risk choices.
+\end{itemize}
+Contrasting the two treatments isolates the price feedback the actors exert on
+the market, as distinct from the pure volume effect of their additional load.
+% Map "price-taking / price-responsive" onto the exact case labels used in 2.3-2.4.
+The case matrix spans the behavioural cases of Section~\ref{sec:behavioural}
+$\times$ six Ariadne pathways $\times$ four milestone years
+(2030, 2035, 2040, 2045), each in both bidding treatments.
+
+\subsection{From sectoral decisions to market and grid outcomes}
+\label{sec:market-grid:feedback}
+
+The revised loads and bids produced by the sectoral models enter the second
+market simulation as the actor demand agents described above. Clearing this
+market yields a new set of day-ahead and aFRR prices, reserve procurement and
+unit dispatch; the committed schedule is then redispatched on the nodal grid
+exactly as in Section~\ref{sec:market-grid:grid}. Comparing the actor-case
+schedules with the baseline, pathway by pathway and year by year, gives the
+actors' impact on (i) wholesale day-ahead prices, (ii) aFRR capacity and energy
+prices, (iii) cross-border exchange, and (iv) network congestion, redispatch
+volume and cost and renewable curtailment. Because only the actor demand changes
+between the paired runs, these differences measure the marginal system impact of
+the sectoral transformation under each behavioural case.
+
+\subsection{Post-assessment: risk attitude under a realised pathway}
+\label{sec:market-grid:postassessment}
+
+The behavioural cases of Section~\ref{sec:behavioural} encode different actor
+\emph{risk attitudes}: the likelihoods actors assign to possible futures and the
+caution with which they commit to irreversible electrification investments shape
+the technology mix they adopt, and hence the demand and flexibility they bring to
+the market. In a final post-assessment we evaluate these choices \emph{ex post}
+against a \emph{realised} transition pathway---i.e.\ the pathway that actually
+materialises. Holding the realised pathway's power system fixed, the
+market-and-grid outcomes are compared across the actors' risk attitudes: we
+quantify how a risk-averse versus a risk-neutral investment strategy translates,
+once the pathway is realised, into different wholesale and balancing-price
+impacts and different congestion and redispatch footprints. This links the
+upstream decision behaviour to its downstream consequences for prices and the
+grid, and indicates which risk attitudes are robust---i.e.\ lead to acceptable
+system outcomes---across the range of pathways that could be realised.
