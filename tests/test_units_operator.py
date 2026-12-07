@@ -356,7 +356,7 @@ async def test_second_clearing_at_same_time_is_executed(plant_operator: PlantOpe
 @pytest.mark.xfail(
     strict=True,
     reason="the second clearing adds its volume to the value the first execution "
-    "already raised to the min power (200 + 150 instead of 100 + 150)",
+    "already raised to the min power (200 + 150 instead of 100 + 150), fixed by executing once after delivery in the #853 follow-up",
 )
 async def test_second_clearing_at_same_time_executes_accepted_volumes(
     plant_operator: PlantOperator,

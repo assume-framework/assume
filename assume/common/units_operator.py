@@ -126,7 +126,7 @@ class UnitsOperator(Role):
             1,  # register after time was updated for the first time
         )
 
-        # operators without units have no dispatch to write
+        # only operators with units have dispatch to write
         if self.units:
             # no market clears after the end, so the remaining dispatch is final then
             end = max(unit.index[-1] for unit in self.units.values())
