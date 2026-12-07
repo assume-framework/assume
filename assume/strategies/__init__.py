@@ -129,8 +129,14 @@ try:
 
     bidding_strategies["portfolio_learning"] = PortfolioLearningStrategy
 
-    from assume.strategies.market_strategies import MarketLearningMaxPriceStrategy
+    from assume.strategies.market_strategies import (
+        MarketLearningMaxPriceOpeningStrategy,
+        MarketLearningMaxPriceStrategy,
+    )
 
     bidding_strategies["market_learning"] = MarketLearningMaxPriceStrategy
+    bidding_strategies["market_learning_opening"] = (
+        MarketLearningMaxPriceOpeningStrategy
+    )
 except ImportError:
     pass

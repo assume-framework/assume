@@ -205,7 +205,9 @@ The levels are defined in the config of the study case:
         train_freq: 24h
 
 The ``market_strategy`` ``market_learning`` learns the price cap (``maximum_bid_price``) of the market once per episode, rewarded
-by the social welfare of the episode. With ``out_of_bounds_orders: reject``, supply bids above the cap are rejected (see :doc:`market_config`).
+by the social welfare of the episode. ``market_learning_opening`` learns the same price cap, but sets it anew before every market
+opening and is rewarded right after that opening's clearing instead of waiting for the end of the episode.
+With ``out_of_bounds_orders: reject``, supply bids above the cap are rejected (see :doc:`market_config`).
 The power plant strategy ``powerplant_energy_learning_two_level`` also observes the current cap.
 Each level uses the shared settings unless it sets them itself. A level stops its initial exploration after its own
 ``episodes_collecting_initial_experience``, so the units can start learning before the market. The first evaluation takes

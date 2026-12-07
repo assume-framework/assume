@@ -226,7 +226,7 @@ class MarketRole(MarketMechanism, Role):
     def on_ready(self):
         # the market strategy sets the market config of this simulation run
         if self.learning_strategy is not None:
-            self.learning_strategy.adjust_market_config()
+            self.learning_strategy.adjust_once_per_episode()
 
         current = timestamp2datetime(self.context.current_timestamp)
         next_opening = self.marketconfig.opening_hours.after(current, inc=True)
@@ -250,6 +250,9 @@ class MarketRole(MarketMechanism, Role):
         Sends an opening message to all registered agents, handles scheduling the clearing of the market and the next opening.
 
         """
+
+        if self.learning_strategy is not None:
+            self.learning_strategy.adjust_once_per_opening()
         # scheduled to be opened now
         market_open = timestamp2datetime(self.context.current_timestamp)
         # microseconds should always be zero - required for real-time
