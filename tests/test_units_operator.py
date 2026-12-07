@@ -219,8 +219,9 @@ async def plant_operator(monkeypatch) -> AsyncIterator[PlantOperator]:
 
     clock.set_time(datetime2timestamp(start))
     async with activate(container):
-        # collect what would be sent to the output agent instead of sending it,
-        # the dispatch is scheduled as instant message, the units are sent directly
+        # collect what would be sent to the output agent instead of sending it:
+        # the operator only exports with an output agent address, so here the dispatch
+        # is scheduled as instant message and the units are sent directly
         exports = []
 
         async def send_message(content, receiver_addr, **kwargs):
@@ -299,14 +300,12 @@ def market_rows(setup: PlantOperator) -> list[list]:
 
 async def test_unit_dispatch_once_per_time_step(plant_operator: PlantOperator):
     # GIVEN an energy and a capacity market clearing at the same times
-    for at in [t0, t1]:
-        clear(plant_operator, "EOM", at, (at, at + rd(hours=1), 300, 50))
-        clear(plant_operator, "CRM", at, (at, at + rd(hours=1), 100, 50))
-    clear(plant_operator, "EOM", t2)
-    clear(plant_operator, "CRM", t2)
+    for at in [t0, t1, t2]:
+        clear(plant_operator, "EOM", at)
+        clear(plant_operator, "CRM", at)
 
-    # THEN every time step is exported exactly once, without gaps,
-    # and the current step (t2) is not exported yet
+    # THEN every time step is exported exactly once, without gaps: the first export
+    # starts at the beginning of the index, the current step (t2) is not exported yet
     rows = unit_rows(plant_operator)
     assert sorted(rows) == [start, t0, t1]
     assert all(len(rows_at) == 1 for rows_at in rows.values())
@@ -314,7 +313,7 @@ async def test_unit_dispatch_once_per_time_step(plant_operator: PlantOperator):
 
 async def test_unit_dispatch_contains_cashflow_of_step(plant_operator: PlantOperator):
     # GIVEN 300 MW sold at 50 €/MWh for t0, by a market clearing at t0
-    clear(plant_operator, "EOM", t0, (t0, t0 + rd(hours=1), 300, 50))
+    clear(plant_operator, "EOM", t0, (t0, t1, 300, 50))
     clear(plant_operator, "EOM", t1)
 
     # THEN the row of t0 is sent at t1, after its cashflow was booked at t0
@@ -344,13 +343,13 @@ async def test_second_clearing_at_same_time_is_executed(plant_operator: PlantOpe
     clear(plant_operator, "EOM", t0, (t0, t1, 100, 50))
     clear(plant_operator, "EOM", t1)
 
-    # THEN the 100 MW are executed: the plant cannot run below its min power of 200 MW
+    # THEN 200 MW are executed: the plant cannot run below its min power of 200 MW
     [row] = unit_rows(plant_operator)[t0]
     assert row["power"] == 200
-    # AND the market dispatch of t0 is sent once
-    assert [row for row in market_rows(plant_operator) if row[0] == t0] == [
-        [t0, 100, "EOM", "plant"]
-    ]
+    # AND the market dispatch of t0 is sent once, although both clearings could write
+    assert [
+        market_row for market_row in market_rows(plant_operator) if market_row[0] == t0
+    ] == [[t0, 100, "EOM", "plant"]]
 
 
 @pytest.mark.xfail(
