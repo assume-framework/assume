@@ -10,11 +10,11 @@ handwritten tri-level sketch collapses into the "Lower Level Problem"'s
 market clearing -- exactly ``lower_level_market_clearing.build_model(data,
 "zonal")``, extended with the dynamic-grid-fee terms gamma_dis/gamma_ch
 that the storage (still, as a price taker) reacts to. gamma_dis/gamma_ch
-are set per BUS, not per pricing zone: a locational grid fee has to be
-able to vary by location, which a zone-indexed fee could not do in this
-dataset (there is only one zone). The wholesale price lambda stays zonal
--- that is a property of the (zonal, copper-plate) lower-level market
-clearing itself, independent of where the fee is set.
+are set per BUS: a locational grid fee has to be able to vary by location.
+The wholesale price lambda, by contrast, is a single SYSTEM-WIDE price (one
+aggregate balance constraint, not one per zone/bus) -- matching the
+handwritten Lower Level Problem, which has exactly one balance equation and
+one lambda_t per hour, with no zone index on either.
 
 This leaves a genuine BILEVEL problem:
 
@@ -52,10 +52,11 @@ match) is the latter. Two simplifications are applied to that literal
 objective, one exact and one not:
 
   * sum_n lambda*q_n + sum_i lambda*(q_dis_i-q_ch_i) collapses *exactly*
-    to lambda*d_t, via the lower level's own balance constraint (the sum
-    of everything dispatched in a zone equals that zone's fixed demand
-    d_t). Since d_t is data, not a variable, this stays perfectly linear
-    -- nothing is lost, it is the same number, just written differently.
+    to lambda*d_t, via the lower level's own (single, system-wide) balance
+    constraint (the sum of everything dispatched equals total system
+    demand d_t). Since d_t is data, not a variable, this stays perfectly
+    linear -- nothing is lost, it is the same number, just written
+    differently.
 
   * gamma_dis_t*q_dis_{i,t} and gamma_ch_t*q_ch_{i,t} do NOT simplify this
     way and are kept as genuine bilinear terms (gamma_dis/gamma_ch are
@@ -83,11 +84,22 @@ for discharging, one for charging). To collapse them into a single fee
 (gamma_dis == gamma_ch at all times), uncomment the ``gamma_equal``
 constraint below.
 
+By default, the dynamic grid fee only ever applies to storage (the
+handwritten sketch's Middle Level Problem is about storage specifically).
+``build_bilevel_model(..., generators_see_fee=True)`` extends gamma_dis to
+conventional generators as well, treating generation the same way as
+storage discharge: a generator's stationarity condition gains the same
+``- gamma_dis_{n(k),t}`` term storage's stat_dis already has (so
+lambda = c_n - gamma_dis at the margin, instead of lambda = c_n), and the
+objective's fee-flow term gains the matching
+``+ sum_n gamma_dis_{n(k),t}*q_{n,t}`` piece. There is no generator analog
+of gamma_ch (generators don't charge).
+
 As requested: P_min is NOT part of the lower level (the handwritten sketch
 never uses it either). ``validate_no_pmin`` raises a ValueError if any
 plant's min_power is nonzero, instead of silently ignoring it.
 
-    Lower level (embedded via KKT), for zone z, bus k, time t:
+    Lower level (embedded via KKT), for bus k, time t:
 
         min   sum_n c_n*q_{n,t}
             + sum_i [c_ch_i*q_ch_{i,t} + c_dis_i*q_dis_{i,t}
@@ -98,13 +110,13 @@ plant's min_power is nonzero, instead of silently ignoring it.
               0 <= q_dis_{i,t} <= P_i^dis,max                    : mu_dis_lb/ub
               SoC_i^min <= SoC_{i,t} <= SoC_i^max                : mu_soc_lb/ub
               SoC_{i,t} = SoC_{i,t-1} + eta_ch*q_ch - q_dis/eta_dis : nu
-              sum_n q_{n,t} + sum_i(q_dis_{i,t}-q_ch_{i,t}) - d_{z,t} = 0 : lambda
+              sum_n q_{n,t} + sum_i(q_dis_{i,t}-q_ch_{i,t}) - d_t = 0       : lambda
 
     Upper level (literal objective, lambda*d_t simplification applied to
     the wholesale-payment part only):
 
         min   sum_t sum_n c_n*(dq+_{n,t}-dq-_{n,t})                  redispatch cost
-            + sum_t sum_z lambda_{z,t}*d_{z,t}                       wholesale payment
+            + sum_t lambda_t*d_t                                     wholesale payment
             + sum_t sum_i [gamma_dis_{k(i),t}*q_dis_{i,t}
                             + gamma_ch_{k(i),t}*q_ch_{i,t}]            fee flow (bilinear)
 
@@ -146,7 +158,9 @@ def validate_no_pmin(plants: pd.DataFrame) -> None:
 
 
 def build_bilevel_model(
-    data: dict, fee_bound: float | None = None
+    data: dict,
+    fee_bound: float | None = None,
+    generators_see_fee: bool = False,
 ) -> pyo.ConcreteModel:
     buses = data["buses"]
     lines = data["lines"]
@@ -159,11 +173,8 @@ def build_bilevel_model(
 
     validate_no_pmin(plants)
 
-    zone_of_bus = buses["zone_id"].to_dict()
     nodal_of_bus = {b: b for b in buses.index}
 
-    gen_zone = {n: zone_of_bus[row["node"]] for n, row in plants.iterrows()}
-    sto_zone = {i: zone_of_bus[row["node"]] for i, row in storages.iterrows()}
     gen_bus = {n: row["node"] for n, row in plants.iterrows()}
     sto_bus = {i: row["node"] for i, row in storages.iterrows()}
 
@@ -171,7 +182,6 @@ def build_bilevel_model(
 
     m = pyo.ConcreteModel(name="bilevel_grid_fee_kkt")
     m.T = pyo.Set(initialize=time_steps, ordered=True)
-    m.Z = pyo.Set(initialize=sorted(set(zone_of_bus.values())), ordered=True)
     m.K = pyo.Set(initialize=list(buses.index), ordered=True)
     m.N = pyo.Set(initialize=list(plants.index))
     m.I = pyo.Set(initialize=list(storages.index))
@@ -199,9 +209,9 @@ def build_bilevel_model(
     m.c_ch = pyo.Param(m.I, initialize=storages["additional_cost_charge"].to_dict())
     m.c_dis = pyo.Param(m.I, initialize=storages["additional_cost_discharge"].to_dict())
 
-    m.d_zone = pyo.Param(
-        m.Z, m.T, initialize=demand_by_area(demand_units, demand_df, zone_of_bus)
-    )
+    # single system-wide demand per hour (one aggregate balance, no zone
+    # index at all -- see module docstring)
+    m.d_total = pyo.Param(m.T, initialize=demand_df.sum(axis=1).to_dict())
     m.d_bus = pyo.Param(
         m.K, m.T, initialize=demand_by_area(demand_units, demand_df, nodal_of_bus)
     )
@@ -219,18 +229,12 @@ def build_bilevel_model(
     M_DUAL = 20.0 * max_cost + 20.0 * fee_bound
 
     # ---------------- upper-level decision variables ----------------
-    # gamma_dis/gamma_ch are set per BUS (m.K), not per pricing zone (m.Z):
-    # a dynamic grid fee is a locational signal, so with only one zone in
-    # this dataset a zone-indexed fee could never actually vary by location
-    # at all. The wholesale price lambda stays zonal (m.Z) -- that is a
-    # property of the (zonal, copper-plate) lower-level market clearing,
-    # unrelated to where the fee is set.
-    m.gamma_dis = pyo.Var(
-        m.K, m.T, within=pyo.NonNegativeReals, bounds=(-fee_bound, fee_bound)
-    )
-    m.gamma_ch = pyo.Var(
-        m.K, m.T, within=pyo.NonNegativeReals, bounds=(-fee_bound, fee_bound)
-    )
+    # gamma_dis/gamma_ch are set per BUS (m.K): a dynamic grid fee is a
+    # locational signal. The wholesale price lambda, by contrast, is a
+    # single system-wide value (m.T only, no bus/zone index at all) -- see
+    # module docstring.
+    m.gamma_dis = pyo.Var(m.K, m.T, within=pyo.Reals, bounds=(-fee_bound, fee_bound))
+    m.gamma_ch = pyo.Var(m.K, m.T, within=pyo.Reals, bounds=(-fee_bound, fee_bound))
     m.dq_up = pyo.Var(m.N, m.T, within=pyo.NonNegativeReals)
     m.dq_down = pyo.Var(m.N, m.T, within=pyo.NonNegativeReals)
     m.flow = pyo.Var(m.L, m.T, within=pyo.Reals)
@@ -249,7 +253,9 @@ def build_bilevel_model(
     m.soc = pyo.Var(m.I, m.T, within=pyo.NonNegativeReals)
 
     # ---------------- embedded lower-level dual variables ----------------
-    m.lam = pyo.Var(m.Z, m.T, within=pyo.Reals)
+    # single system-wide price per hour (dual of the one aggregate balance
+    # constraint below) -- no zone index, see module docstring.
+    m.lam = pyo.Var(m.T, within=pyo.Reals)
     m.nu = pyo.Var(m.I, m.T, within=pyo.Reals)
     m.mu_gen_ub = pyo.Var(m.N, m.T, within=pyo.NonNegativeReals)
     m.mu_gen_lb = pyo.Var(m.N, m.T, within=pyo.NonNegativeReals)
@@ -295,25 +301,24 @@ def build_bilevel_model(
 
     m.soc_dynamics = pyo.Constraint(m.I, m.T, rule=soc_rule)
 
-    def lower_balance_rule(m, z, t):
-        gen = sum(m.q[n, t] for n in m.N if gen_zone[n] == z)
-        sto = sum(m.q_dis[i, t] - m.q_ch[i, t] for i in m.I if sto_zone[i] == z)
-        return gen + sto - m.d_zone[z, t] == 0
+    def lower_balance_rule(m, t):
+        gen = sum(m.q[n, t] for n in m.N)
+        sto = sum(m.q_dis[i, t] - m.q_ch[i, t] for i in m.I)
+        return gen + sto - m.d_total[t] == 0
 
-    m.lower_balance = pyo.Constraint(m.Z, m.T, rule=lower_balance_rule)
+    m.lower_balance = pyo.Constraint(m.T, rule=lower_balance_rule)
 
     # ================= lower-level stationarity =================
     def stat_gen_rule(m, n, t):
-        z = gen_zone[n]
-        return m.c[n] + m.mu_gen_ub[n, t] - m.mu_gen_lb[n, t] - m.lam[z, t] == 0
+        fee_term = m.gamma_dis[gen_bus[n], t] if generators_see_fee else 0
+        return m.c[n] - fee_term + m.mu_gen_ub[n, t] - m.mu_gen_lb[n, t] - m.lam[t] == 0
 
     m.stat_gen = pyo.Constraint(m.N, m.T, rule=stat_gen_rule)
 
     def stat_ch_rule(m, i, t):
-        z = sto_zone[i]
         k = sto_bus[i]
         return (
-            m.lam[z, t]
+            m.lam[t]
             + m.nu[i, t] * m.eta_ch[i]
             + m.mu_ch_ub[i, t]
             - m.mu_ch_lb[i, t]
@@ -325,10 +330,9 @@ def build_bilevel_model(
     m.stat_ch = pyo.Constraint(m.I, m.T, rule=stat_ch_rule)
 
     def stat_dis_rule(m, i, t):
-        z = sto_zone[i]
         k = sto_bus[i]
         return (
-            m.lam[z, t]
+            m.lam[t]
             + m.nu[i, t] / m.eta_dis[i]
             - m.mu_dis_ub[i, t]
             + m.mu_dis_lb[i, t]
@@ -467,9 +471,12 @@ def build_bilevel_model(
             m.c[n] * (m.dq_up[n, t] - m.dq_down[n, t]) for n in m.N for t in m.T
         )
         # sum_n lambda*q_n + sum_i lambda*(q_dis-q_ch) collapses exactly to
-        # lambda*d_t via the lower level's own balance constraint (d_t is
-        # fixed demand data, so this stays linear in lambda).
-        # wholesale_payment = sum(m.lam[z, t] * m.d_zone[z, t] for z in m.Z for t in m.T)
+        # lambda_t*d_total_t via the lower level's own (single, system-wide)
+        # balance constraint (d_total is fixed demand data, so this stays
+        # linear in lambda). Deliberately left out of this objective -- the
+        # TSO here only cares about redispatch cost and fee flow, not the
+        # wholesale settlement:
+        # wholesale_payment = sum(m.lam[t] * m.d_total[t] for t in m.T)
         # the dynamic grid fee flow to/from storage -- genuinely bilinear,
         # gamma_dis/gamma_ch are upper-level variables (set per bus) multiplying
         # the embedded lower level's own q_dis/q_ch variables (see docstring).
@@ -479,7 +486,13 @@ def build_bilevel_model(
             for i in m.I
             for t in m.T
         )
-        return redispatch_cost + fee_flow  # + wholesale_payment
+        # when enabled, generators see the same discharge fee storage does
+        # (gen_bus gives each generator's own bus) -- see module docstring.
+        if generators_see_fee:
+            fee_flow = fee_flow + sum(
+                m.gamma_dis[gen_bus[n], t] * m.q[n, t] for n in m.N for t in m.T
+            )
+        return redispatch_cost - fee_flow  # + wholesale_payment
 
     m.obj = pyo.Objective(rule=obj_rule, sense=pyo.minimize)
 
@@ -531,7 +544,8 @@ def extract_results(m: pyo.ConcreteModel) -> dict:
         }
     )
     soc = pd.DataFrame({i: {t: pyo.value(m.soc[i, t]) for t in m.T} for i in m.I})
-    lam = pd.DataFrame({z: {t: pyo.value(m.lam[z, t]) for t in m.T} for z in m.Z})
+    # single system-wide price per hour (no zone index, see module docstring)
+    lam = pd.Series({t: pyo.value(m.lam[t]) for t in m.T}, name="lambda_star")
     flow = pd.DataFrame({ln: {t: pyo.value(m.flow[ln, t]) for t in m.T} for ln in m.L})
 
     for df in (
@@ -609,7 +623,7 @@ def main() -> None:
     )
     print(
         "max |price difference|:   ",
-        (result0["lambda_star"]["DE"] - zonal["prices"]["DE"]).abs().max(),
+        (result0["lambda_star"] - zonal["prices"]["DE"]).abs().max(),
     )
     print(f"true cost (bilevel, gamma=0): {result0['true_cost']:.4f}")
     print(f"literal objective (gamma=0):  {result0['total_cost']:.4f}")
