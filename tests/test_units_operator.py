@@ -219,8 +219,13 @@ async def plant_operator(monkeypatch) -> AsyncIterator[PlantOperator]:
 
     clock.set_time(datetime2timestamp(start))
     async with activate(container):
-        # collect what would be sent to the output agent instead of sending it
+        # collect what would be sent to the output agent instead of sending it,
+        # the dispatch is scheduled as instant message, the units are sent directly
         exports = []
+
+        async def send_message(content, receiver_addr, **kwargs):
+            exports.append(content)
+
         monkeypatch.setattr(
             operator.context.data, "output_agent_addr", "db", raising=False
         )
@@ -229,6 +234,7 @@ async def plant_operator(monkeypatch) -> AsyncIterator[PlantOperator]:
             "schedule_instant_message",
             lambda content, receiver_addr, **kwargs: exports.append(content),
         )
+        monkeypatch.setattr(operator.context, "send_message", send_message)
         yield PlantOperator(operator, clock, container, exports)
         clock.set_time(datetime2timestamp(end))
         await tasks_complete_or_sleeping(container)
