@@ -587,10 +587,14 @@ def test_initialization_with_storage(
 @pytest.mark.parametrize(
     "storage_baseline, gen_cleared, expected_volume, expected_price",
     [
-        # idle storage discharges 200 MW more; settled at the discharge price
+        # idle storage: 300 MW flow north -> south on a 100 MW line, so 200 MW
+        # have to move: the storage discharges 200 MW more (price 20)
         (0.0, 300.0, 200.0, 20.0),
-        # charging storage (-100) stops charging (charge price 15) and discharges
-        # 200 MW (discharge price 20): (100 * 15 + 200 * 20) / 300
+        # storage charging 100 MW in the south: 300 MW load + 100 MW charging =
+        # 400 MW flow, so 300 MW have to move. The storage stops charging
+        # (100 MW at its charge-less price 15) and discharges 200 MW more
+        # (price 20): accepted volume -100 -> +200 = 300 MW, settled at the
+        # volume-weighted price (100 * 15 + 200 * 20) / 300
         (-100.0, 400.0, 300.0, (100 * 15 + 200 * 20) / 300),
     ],
 )
@@ -602,6 +606,17 @@ def test_redispatch_with_storage(
     expected_volume,
     expected_price,
 ):
+    """
+    Storage in the south relieves a congested line N -> S (100 MW).
+
+    - ``storage_baseline``: the storage's DA schedule (MW, < 0 charging),
+    - ``gen_cleared``: the DA output of the cheap northern generator, which
+      covers the southern load (300 MW) and the storage's charging,
+    - ``expected_volume``: the storage's change from its schedule (MW): the flow
+      above the line rating (``gen_cleared - 100``),
+    - ``expected_price``: its settlement price (EUR/MWh), per direction at its
+      own price.
+    """
     market_config = simple_redispatch_market_config
     market_config.param_dict["grid_data"] = grid_data_with_storage
     market_config.param_dict["log_flows"] = True
@@ -1199,3 +1214,31 @@ def test_redispatch_storage_initial_soc_outside_its_limits_does_not_fail(
     # the storage cannot help, the southern generator covers the congestion
     assert volume.get("storage_S", 0.0) == pytest.approx(0.0, abs=1e-3)
     assert volume["gen_S"] == pytest.approx(400.0, abs=1e-1)
+
+
+def test_tie_break_reduces_a_flow_before_adding_the_opposite(
+    simple_redispatch_market_config, monkeypatch
+):
+    """
+    Charging less and discharging more cost the same here (both 60, the EOM
+    price). The storage charges 50 MW in the south and 20 MW of upward
+    redispatch are needed there: it charges 20 MW less, the smallest move, and
+    does not charge and discharge at the same time (TIE_BREAK_COST).
+    """
+    import pypsa
+
+    solved = []
+    copy = pypsa.Network.copy
+
+    def capture(network, *args, **kwargs):
+        solved.append(copy(network, *args, **kwargs))
+        return solved[-1]
+
+    monkeypatch.setattr(pypsa.Network, "copy", capture)
+    accepted = clear_four_case(
+        simple_redispatch_market_config, "S", -50.0, 120.0, 0.0, 70.0
+    )
+    assert accepted["storage_S"]["accepted_volume"] == pytest.approx(20.0, abs=1e-3)
+    storage = solved[-1].storage_units_t
+    assert storage.p_store["storage_S"].iloc[0] == pytest.approx(30.0, abs=1e-3)
+    assert storage.p_dispatch["storage_S"].iloc[0] == pytest.approx(0.0, abs=1e-3)
