@@ -422,10 +422,10 @@ def main() -> None:
     zero_fee = pd.DataFrame(0.0, index=hours, columns=buses)
 
     # regenerate the Gurobi-optimal gamma from the perfect-competition model
-    # (extract_results' true_cost is used below as the "bilevel, opt. gamma"
-    # reference row -- gamma=0's true_cost always matches zonal+redispatch
-    # exactly, already validated in bilevel_grid_fee_kkt.py, so it is not
-    # re-solved here)
+    # (extract_results' total_system_cost is used below as the "bilevel,
+    # opt. gamma" reference row -- gamma=0's total_system_cost always
+    # matches zonal+redispatch exactly, already validated in
+    # bilevel_grid_fee_kkt.py, so it is not re-solved here)
     m_opt = build_bilevel_model(data)
     solve_model(m_opt, use_gurobi=True)
     bilevel_opt = extract_results(m_opt)
@@ -444,7 +444,10 @@ def main() -> None:
     print(f"Nodal:                                   {nodal['total_cost']:.2f}")
     print(f"Zonal + redispatch:                      {zonal_plus_redispatch:.2f}")
     print(f"Bilevel perfect competition (gamma=0):    {zonal_plus_redispatch:.2f}")
-    print(f"Bilevel perfect competition (opt. gamma): {bilevel_opt['true_cost']:.2f}")
+    print(
+        f"Bilevel perfect competition (opt. gamma): "
+        f"{bilevel_opt['total_system_cost']:.2f}"
+    )
     print(
         f"Market power MPEC (gamma=0):              {scenario_gamma0['true_cost']:.2f}"
     )

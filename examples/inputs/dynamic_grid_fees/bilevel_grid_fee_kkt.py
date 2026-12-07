@@ -492,7 +492,7 @@ def build_bilevel_model(
             fee_flow = fee_flow + sum(
                 m.gamma_dis[gen_bus[n], t] * m.q[n, t] for n in m.N for t in m.T
             )
-        return redispatch_cost - fee_flow  # + wholesale_payment
+        return redispatch_cost  # - fee_flow  # + wholesale_payment
 
     m.obj = pyo.Objective(rule=obj_rule, sense=pyo.minimize)
 
@@ -566,19 +566,40 @@ def extract_results(m: pyo.ConcreteModel) -> dict:
         for n in m.N
         for t in m.T
     )
+    # "system costs" -- variable cost * quantity (c_n*q_n, c_dis_i*q_dis_i,
+    # c_ch_i*q_ch_i). This is a real resource/engineering cost, independent
+    # of the market price. NOT the same thing as "system payments" below.
+    generator_costs = sum(
+        pyo.value(m.c[n]) * pyo.value(m.q[n, t]) for n in m.N for t in m.T
+    )
+    storage_costs = sum(
+        pyo.value(m.c_ch[i]) * pyo.value(m.q_ch[i, t])
+        + pyo.value(m.c_dis[i]) * pyo.value(m.q_dis[i, t])
+        for i in m.I
+        for t in m.T
+    )
+    system_costs = generator_costs + storage_costs
     # true engineering cost (redispatch + generation + storage), reported
     # for comparison only -- it is NOT what m.obj optimizes (m.obj is the
     # TSO's literal net payment position, see module docstring).
-    true_cost = (
-        redispatch_cost
-        + sum(pyo.value(m.c[n]) * pyo.value(m.q[n, t]) for n in m.N for t in m.T)
-        + sum(
-            pyo.value(m.c_ch[i]) * pyo.value(m.q_ch[i, t])
-            + pyo.value(m.c_dis[i]) * pyo.value(m.q_dis[i, t])
-            for i in m.I
-            for t in m.T
-        )
+    total_system_cost = redispatch_cost + system_costs
+
+    # "system payments" -- market price * quantity (lambda_t*q_n for
+    # generators, lambda_t*(q_dis_i-q_ch_i) for storage: a discharge is a
+    # sale into the market, a charge is a purchase from it). This is the
+    # actual EUR that changes hands at the wholesale price, independent of
+    # any unit's own variable cost -- do not confuse with "system costs".
+    generator_payments = sum(
+        pyo.value(m.lam[t]) * pyo.value(m.q[n, t]) for n in m.N for t in m.T
     )
+    storage_payments = sum(
+        pyo.value(m.lam[t]) * (pyo.value(m.q_dis[i, t]) - pyo.value(m.q_ch[i, t]))
+        for i in m.I
+        for t in m.T
+    )
+    system_payments = generator_payments + storage_payments
+
+    total_system_payments = generator_payments + storage_payments + redispatch_cost
 
     return {
         "gamma_dis": gamma_dis,
@@ -591,8 +612,15 @@ def extract_results(m: pyo.ConcreteModel) -> dict:
         "lambda_star": lam,
         "flow": flow,
         "redispatch_cost": redispatch_cost,
-        "true_cost": true_cost,
-        "total_cost": pyo.value(m.obj),
+        "total_system_cost": total_system_cost,
+        "objective_value": pyo.value(m.obj),
+        "generator_costs": generator_costs,
+        "storage_costs": storage_costs,
+        "system_costs": system_costs,
+        "generator_payments": generator_payments,
+        "storage_payments": storage_payments,
+        "system_payments": system_payments,
+        "total_system_payments": total_system_payments,
     }
 
 
@@ -625,8 +653,21 @@ def main() -> None:
         "max |price difference|:   ",
         (result0["lambda_star"] - zonal["prices"]["DE"]).abs().max(),
     )
-    print(f"true cost (bilevel, gamma=0): {result0['true_cost']:.4f}")
-    print(f"literal objective (gamma=0):  {result0['total_cost']:.4f}")
+    print(f"total system cost (bilevel, gamma=0): {result0['total_system_cost']:.4f}")
+    print(f"literal objective (gamma=0):          {result0['objective_value']:.4f}")
+    print(
+        f"system costs (c*q):     {result0['system_costs']:.4f} "
+        f"(generators {result0['generator_costs']:.4f}, "
+        f"storage {result0['storage_costs']:.4f})"
+    )
+    print(
+        f"system payments (lam*q): {result0['system_payments']:.4f} "
+        f"(generators {result0['generator_payments']:.4f}, "
+        f"storage {result0['storage_payments']:.4f})"
+    )
+    print(
+        f"total system payments (lam*q + redispatch): {result0['total_system_payments']:.4f}"
+    )
     print()
 
     # --- actual run: gamma_dis/gamma_ch free, solved with Gurobi's
@@ -636,12 +677,25 @@ def main() -> None:
     result = extract_results(m)
 
     print("=== gamma_dis/gamma_ch free, solved with Gurobi NonConvex=2 ===")
-    print(f"literal objective (optimal):  {result['total_cost']:.4f}")
+    print(f"literal objective (optimal):  {result['objective_value']:.4f}")
     print(
-        f"  (vs. gamma=0 literal objective: {result0['total_cost']:.4f}, "
-        f"improvement {result0['total_cost'] - result['total_cost']:.4f})"
+        f"  (vs. gamma=0 literal objective: {result0['objective_value']:.4f}, "
+        f"improvement {result0['objective_value'] - result['objective_value']:.4f})"
     )
-    print(f"true cost at this solution:    {result['true_cost']:.4f}")
+    print(f"total system cost at this solution:    {result['total_system_cost']:.4f}")
+    print(
+        f"system costs (c*q):     {result['system_costs']:.4f} "
+        f"(generators {result['generator_costs']:.4f}, "
+        f"storage {result['storage_costs']:.4f})"
+    )
+    print(
+        f"system payments (lam*q): {result['system_payments']:.4f} "
+        f"(generators {result['generator_payments']:.4f}, "
+        f"storage {result['storage_payments']:.4f})"
+    )
+    print(
+        f"total system payments (lam*q + redispatch): {result['total_system_payments']:.4f}"
+    )
     print()
     print("optimal gamma_dis (discharge fee):")
     print(result["gamma_dis"])
