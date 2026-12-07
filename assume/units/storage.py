@@ -7,14 +7,19 @@ from datetime import datetime, timedelta
 from functools import lru_cache
 
 import numpy as np
+import pandas as pd
 
 from assume.common.base import SupportsMinMaxCharge
 from assume.common.exceptions import ValidationError
 from assume.common.fast_pandas import FastSeries
 from assume.common.forecaster import UnitForecaster
+from assume.common.market_objects import MarketConfig, Orderbook
 from assume.common.utils import convert_ramp_to_timestep
 
 logger = logging.getLogger(__name__)
+
+# EUR/MWh on every storage redispatch move, to pick the smallest moves on ties
+TIE_BREAK_COST = 0.01
 EPS = 1e-4
 
 
@@ -363,6 +368,202 @@ class Storage(SupportsMinMaxCharge):
         marginal_cost = additional_cost
 
         return marginal_cost
+
+    def set_dispatch_plan(
+        self, marketconfig: MarketConfig, orderbook: Orderbook
+    ) -> None:
+        """
+        Adds the accepted volumes (see ``SupportsMinMaxCharge.set_dispatch_plan``)
+        and, for redispatch, records them in ``outputs["redispatch_energy"]``.
+
+        ``outputs["energy"]`` keeps the committed plan; it is only corrected to what
+        the storage can run at delivery (:meth:`execute_current_dispatch`). The one
+        exception are time steps with an accepted redispatch volume: the clearing
+        moved the storage around the baseline of its bid (``volume``, what it can
+        run of the plan), so the plan there becomes baseline + redispatch, which is
+        what the clearing solved for. Otherwise a plan the storage cannot run would
+        be clipped again at delivery and the redispatch would not be delivered.
+
+        Args:
+            marketconfig (MarketConfig): The market configuration.
+            orderbook (Orderbook): The orderbook.
+        """
+        super().set_dispatch_plan(marketconfig, orderbook)
+
+        if (
+            marketconfig.product_type == "energy"
+            and getattr(marketconfig, "market_mechanism", None) == "redispatch"
+        ):
+            for order in orderbook:
+                span = slice(order["start_time"], order["end_time"] - self.index.freq)
+                accepted = order["accepted_volume"]
+                self.outputs["redispatch_energy"].loc[span] += accepted
+                if accepted and "volume" in order:
+                    # deliver what the clearing solved for: bid baseline + redispatch
+                    self.outputs["energy"].loc[span] = order["volume"] + accepted
+
+    def is_redispatch_called(self, start: datetime) -> bool:
+        """
+        Whether the storage was called for redispatch (accepted volume != 0) in the
+        time step starting at ``start``.
+
+        Not used yet; prepared for markets that clear after redispatch (e.g.
+        intraday): a strategy for such a market can use it to keep the storage out
+        of the time steps it was called for. There, :meth:`set_dispatch_plan` has
+        set the plan to what the redispatch clearing solved for, so no later market
+        should rely on or change it.
+
+        Args:
+            start (datetime.datetime): Start of the time step.
+
+        Returns:
+            bool: True if the storage was called for redispatch in that time step.
+        """
+        return self.outputs["redispatch_energy"].at[start] != 0
+
+    def calculate_redispatch_power_limits(self, start: datetime) -> tuple[float, float]:
+        """
+        Calculates the absolute power range (MW) the storage can offer to redispatch
+        in the time step starting at ``start``.
+
+        Only the nameplate power and the capacity reserved on other markets (CRM)
+        limit it: reserved positive capacity reduces the discharge range, reserved
+        negative capacity the charge range. The reserved capacities are taken as
+        amounts (``abs``), since strategies record negative capacity with either
+        sign. The state of charge is NOT applied
+        here: the redispatch clearing models the storage as a PyPSA ``StorageUnit``
+        with its own state of charge (see :meth:`redispatch_storage_callback`).
+
+        Args:
+            start (datetime.datetime): Start of the time step.
+
+        Returns:
+            tuple[float, float]: Lowest (charging, <= 0) and highest (discharging,
+            >= 0) absolute power in MW.
+        """
+        capacity_pos = abs(self.outputs["capacity_pos"].at[start])
+        capacity_neg = abs(self.outputs["capacity_neg"].at[start])
+        max_power = self.max_power_discharge - capacity_pos
+        min_power = self.max_power_charge + capacity_neg
+        return min(min_power, 0.0), max(max_power, 0.0)
+
+    @staticmethod
+    def redispatch_storage_callback(
+        storage_ids,
+        min_energy: dict,
+        prices: dict,
+        scheduled_dispatch: pd.DataFrame,
+        scheduled_store: pd.DataFrame,
+    ):
+        """
+        Builds the ``extra_functionality`` hook that PyPSA calls in the redispatch
+        clearing after building the model and before solving it.
+
+        PyPSA already models each storage as a ``StorageUnit``: ``p_dispatch`` and
+        ``p_store`` are free within the power range, and the state of charge
+        follows them with the efficiencies, up to ``max_hours``. The hook adds:
+
+        1. the lower SOC limit (``min_soc``),
+        2. the split of the change from the schedule into four moves (all >= 0)::
+
+               p_dispatch = scheduled discharge + discharge_more - discharge_less
+               p_store    = scheduled charge    + charge_more    - charge_less
+
+           A "less" move can at most bring the flow down to zero,
+        3. their costs in the objective:
+
+           ==============  ==========================  ===================
+           move            price                       objective
+           ==============  ==========================  ===================
+           discharge more  ``price_discharge``         + price (TSO pays)
+           charge less     ``price_charge_less``       + price (TSO pays)
+           discharge less  ``price_discharge_less``    - price (storage pays)
+           charge more     ``price_charge``            - price (storage pays)
+           ==============  ==========================  ===================
+
+        Every move also costs a tiny ``TIE_BREAK_COST`` (EUR/MWh, twice for "more"
+        moves). Where two solutions cost the same, the optimiser then takes the
+        smallest moves and reduces a flow before adding the opposite one (no
+        charging and discharging at the same time). The settlement uses the prices
+        without it.
+
+        Args:
+            storage_ids (pandas.Index): Storage units in the redispatch network.
+            min_energy (dict): Lowest state of charge per storage (MWh).
+            prices (dict[str, pandas.DataFrame]): ``price_discharge``,
+                ``price_discharge_less``, ``price_charge_less`` and ``price_charge``
+                (EUR/MWh), one row per snapshot and one column per storage.
+            scheduled_dispatch (pandas.DataFrame): Scheduled discharge (MW, >= 0).
+            scheduled_store (pandas.DataFrame): Scheduled charge (MW, >= 0).
+
+        Returns:
+            Callable or None: The hook, or None if there is no storage.
+        """
+        storage_ids = pd.Index(storage_ids)
+        if len(storage_ids) == 0:
+            return None
+
+        def add_storage_terms(n, snapshots):
+            m = n.model
+            soc = m["StorageUnit-state_of_charge"]
+            p_dispatch = m["StorageUnit-p_dispatch"]
+            p_store = m["StorageUnit-p_store"]
+            # component dimension: "StorageUnit" in older, "name" in newer PyPSA
+            (dim,) = (d for d in p_store.dims if d != "snapshot")
+            weights = n.snapshot_weightings.objective.loc[snapshots].to_numpy()[:, None]
+
+            def table(values):
+                """Values per snapshot (rows) and storage (columns) as a DataFrame."""
+                return pd.DataFrame(
+                    np.asarray(values, dtype=float),
+                    index=pd.Index(snapshots, name="snapshot"),
+                    columns=pd.Index(storage_ids, name=dim),
+                )
+
+            # 1. lower SOC limit
+            for u in storage_ids:
+                m.add_constraints(
+                    soc.sel({dim: u}, drop=True) >= float(min_energy[u]),
+                    name=f"{u}-redispatch-soc-min",
+                )
+
+            # 2. flow = schedule + more - less, for discharging and charging
+            def add_moves(name, flow, schedule):
+                flow = flow.sel({dim: storage_ids})
+                scheduled = table(schedule[storage_ids])
+                more = m.add_variables(
+                    lower=0, coords=flow.coords, name=f"StorageUnit-{name}_more"
+                )
+                less = m.add_variables(
+                    lower=0, upper=scheduled, name=f"StorageUnit-{name}_less"
+                )
+                m.add_constraints(
+                    flow == scheduled + more - less, name=f"StorageUnit-{name}-change"
+                )
+                return more, less
+
+            discharge_more, discharge_less = add_moves(
+                "discharge", p_dispatch, scheduled_dispatch
+            )
+            charge_more, charge_less = add_moves("charge", p_store, scheduled_store)
+
+            # 3. costs per MW and snapshot (price * hours), plus the tie-break
+            def cost(move, price, tie_breaks):
+                per_mw = (
+                    prices[price][storage_ids].to_numpy(dtype=float)
+                    + tie_breaks * TIE_BREAK_COST
+                ) * weights
+                return (move * table(per_mw)).sum()
+
+            redispatch_cost = (
+                cost(discharge_more, "price_discharge", +2)
+                + cost(charge_less, "price_charge_less", +1)
+                - cost(discharge_less, "price_discharge_less", -1)
+                - cost(charge_more, "price_charge", -2)
+            )
+            m.add_objective(m.objective.expression + redispatch_cost, overwrite=True)
+
+        return add_storage_terms
 
     def calculate_soc_max_discharge(self, soc) -> float:
         """
