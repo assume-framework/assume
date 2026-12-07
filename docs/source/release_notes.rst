@@ -12,6 +12,9 @@ Upcoming Release
   The features in this section are not released yet, but will be part of the next release! To use the features already you have to install the main branch,
   e.g. ``pip install git+https://github.com/assume-framework/assume``
 
+**New Features:**
+  - **Planned schedule per technology for DSM units**: The output agent writes a new table ``dsm_schedule`` (``dsm_schedule.csv`` for CSV exports) with the planned baseline and flexible operating schedule of every technology of each demand-side unit, e.g. the electrolyser, DRI plant and EAF of a steel plant, plus the unit-level series (total power input, variable cost, load shift, solve-time electricity price). Each variable is classified by energy/material carrier, direction and unit of measure. A second table ``dsm_component_meta`` holds the static technical specification of each technology.
+
 
 **Improvements:**
   - **Shared array-based merit-order kernel**: The merit-order matching of ``PayAsClearRole`` and ``PayAsBidRole`` was moved into the standalone function ``clear_merit_order`` in ``assume.markets.clearing_algorithms.simple``, which works on numpy arrays of bid prices and volumes and returns the clearing price and the accepted volumes. Both roles only do the orderbook bookkeeping and pricing around it. The naive price forecast uses the same kernel, so forecast and market clearing follow the same rules. Both the market clearing and the naive price forecast are considerably faster and need less memory.
@@ -36,6 +39,7 @@ Upcoming Release
   - **Consistent handling and to timestep conversion of ramp rates** (#910): The documentation now clarifies that ASSUME expects ramp rates for PowerPlant, Storage and all DSM units in MW/min. The loaders (loader_pypsa.py, loader_oeds.py) convert accordingly.
   - **Positional indexing in** ``FastSeries`` (#958): ``.iloc`` now follows numpy and pandas semantics. ``s.iloc[:0] = x`` overwrote the whole series and now changes nothing, ``s.iloc[::-1]`` and ``s[::-1]`` returned an empty array and now return the series reversed, ``s.iloc[-1]`` raised an ``IndexError`` and now returns the last value, and numpy integers such as ``np.int64(2)`` are accepted as positions. Datetime slices with a negative step, which returned wrong values, now raise a ``ValueError``.
   - **Fix nodal clearing for units with several bids per product (#873)**: The clearing pivoted the orderbook on unit and start time, so a unit sending more than one bid for the same product raised Index contains duplicate entries, cannot reshape. The market role logged clearing failed, the simulation ran on, and that clearing gave no results. Each bid now gets its own generator in the PyPSA clearing network and its own accepted volume and price.
+  - **Complete dispatch outputs** (`#965 <https://github.com/assume-framework/assume/pull/965>`_): The ``unit_dispatch`` and ``market_dispatch`` outputs had duplicated, missing and outdated time steps, e.g. the steps after the last clearing, the first cashflow of each unit, or the volume of an ended order. Each time step is now written once and with its final values. In setups with several markets clearing at the same time, the dispatch output files change.
 
 
 0.7.0 - (11th November 2026)
