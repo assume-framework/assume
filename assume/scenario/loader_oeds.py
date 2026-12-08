@@ -376,8 +376,16 @@ def load_oeds(
                         "efficiency": plant["eta"],
                         "technology": fuel_type,
                         "cold_start_cost": plant["start_cost"] * 1e3,
-                        "ramp_up": plant["ramp_up"],
-                        "ramp_down": plant["ramp_down"],
+                        "ramp_up": plant["ramp_up"]
+                        * plant["maxPower"]
+                        / 100
+                        / 1e3,  # plant["ramp_up"] is in % of capacity per min, with capacity in kW -> MW/min
+                        "ramp_down": plant["ramp_down"]
+                        * plant["maxPower"]
+                        / 100
+                        / 1e3,  # plant["ramp_down"] is in % of capacity per min, with capacity in kW -> MW/min
+                        "min_down_time": plant["min_down_time"],
+                        "min_operating_time": plant["min_operating_time"],
                         "location": (lat, lon),
                         "node": area,
                     },

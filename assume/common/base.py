@@ -31,9 +31,8 @@ class BaseUnit:
         unit_operator (str): The operator of the unit.
         technology (str): The technology of the unit.
         bidding_strategies (dict[str, BaseStrategy]): The bidding strategies of the unit.
-        index (FastIndex): The index of the unit.
-        node (str, optional): The node of the unit. Defaults to "".
         forecaster (Forecaster, optional): The forecast of the unit. Defaults to None.
+        node (str, optional): The node of the unit. Defaults to "".
         location (tuple[float, float], optional): The location of the unit. Defaults to (0.0, 0.0).
         **kwargs: Additional keyword arguments.
 
@@ -195,7 +194,7 @@ class BaseUnit:
             product_type (str): The type of product for which the generation cost is to be calculated.
         """
 
-        start = max(start, self.index[0])
+        start = max(start, self.index.start)
 
         # Adjusted code for accessing product data and mapping over the index
         product_data = self.outputs[product_type].loc[start:end]
@@ -219,14 +218,16 @@ class BaseUnit:
         """
         self.calculate_generation_cost(start, end, "energy")
 
-        start = max(start, self.index[0])
-        for t in self.index[start:end]:
-            starting_cost = 0.0
-            if self.outputs["energy"].at[t] != 0 and self.get_output_before(t) == 0:
+        start = max(start, self.index.start)
+        energy = self.outputs["energy"].loc[start:end]
+        starting_costs = np.zeros(len(energy))
+        for i, t in enumerate(self.index[start:end]):
+            previous = energy[i - 1] if i > 0 else self.get_output_before(t)
+            if energy[i] != 0 and previous == 0:
                 op_time = self.get_operation_time(t)
                 if op_time < 0:
-                    starting_cost = self.get_starting_costs(op_time)
-            self.outputs["starting_costs"].at[t] = starting_cost
+                    starting_costs[i] = self.get_starting_costs(op_time)
+        self.outputs["starting_costs"].loc[start:end] = starting_costs
 
         self.outputs["total_costs"].loc[start:end] = (
             self.outputs["energy_generation_costs"].loc[start:end]
@@ -266,7 +267,7 @@ class BaseUnit:
         Returns:
             The output before the given datetime.
         """
-        if dt - self.index.freq < self.index[0]:
+        if dt - self.index.freq < self.index.start:
             # before start of index: the unit is assumed to be off
             return 0
         else:
@@ -393,7 +394,7 @@ class SupportsMinMax(BaseUnit):
         self,
         op_time: int,
         previous_power: float,
-        power: float,
+        requested_power: float,
         current_power: float = 0,
     ) -> float:
         """
@@ -402,44 +403,44 @@ class SupportsMinMax(BaseUnit):
         Args:
             op_time (int): The operation time.
             previous_power (float): The previous power output of the unit.
-            power (float): The planned power offer of the unit.
+            requested_power (float): The planned power offer of the unit.
             current_power (float): The current power output of the unit.
 
         Returns:
             float: The corrected possible power to offer according to ramping restrictions.
         """
         if self.ramp_down is None and self.ramp_up is None:
-            return power
+            return requested_power
 
         # was off before, but should be on now and min_down_time is not reached
-        if power > 0 and op_time < 0 and op_time > -self.min_down_time:
-            power = 0
+        if requested_power > 0 and op_time < 0 and op_time > -self.min_down_time:
+            requested_power = 0
         # was on before, but should be off now and min_operating_time is not reached
-        elif power == 0 and op_time > 0 and op_time < self.min_operating_time:
-            power = self.min_power
+        elif requested_power == 0 and op_time > 0 and op_time < self.min_operating_time:
+            requested_power = self.min_power
 
-        if power == 0:
+        if requested_power == 0:
             # if less than min_power is required, we run min_power
             # we could also split at self.min_power/2
-            return power
+            return requested_power
 
         # ramp up constraint
         # max_power + current_power < previous_power + unit.ramp_up
         if self.ramp_up is not None:
-            power = min(
-                power,
+            requested_power = min(
+                requested_power,
                 previous_power + self.ramp_up - current_power,
                 self.max_power - current_power,
             )
         # ramp down constraint
         # min_power + current_power > previous_power - unit.ramp_down
         if self.ramp_down is not None:
-            power = max(
-                power,
+            requested_power = max(
+                requested_power,
                 previous_power - self.ramp_down - current_power,
                 self.min_power - current_power,
             )
-        return power
+        return requested_power
 
     def get_max_lookback_op_time(self) -> int:
         """
@@ -477,11 +478,11 @@ class SupportsMinMax(BaseUnit):
             int: The operation time as a positive integer if operating, or negative if shut down.
         """
         max_time = self.get_max_lookback_op_time()
-        begin = max(start - self.index.freq * max_time, self.index[0])
+        begin = max(start - self.index.freq * max_time, self.index.start)
         end = start - self.index.freq
 
         # add consistent behavior at beginning of simulation
-        if start <= self.index[0]:
+        if start <= self.index.start:
             # the unit is assumed to be off, consistent with get_output_before returning 0 for the same range
             # exceeds min_down_time and every start tier, so a start in the first time step is never blocked and is always booked as a cold start.
             initial_downtime = (
@@ -586,7 +587,7 @@ class SupportsMinMaxCharge(BaseUnit):
                 raise ValueError(f"strategy {strategy} is not a MinMaxChargeStrategy!")
 
         # outputs["soc"] is only valid up to here (inclusive), see ensure_soc
-        self._soc_valid_until = self.index[0]
+        self._soc_valid_until = self.index.start
 
     def calculate_min_max_charge(
         self, start: datetime, end: datetime, soc: float = None

@@ -24,6 +24,7 @@ from assume.common.market_objects import (
 )
 from assume.common.utils import (
     aggregate_step_amount,
+    datetime2timestamp,
     timestamp2datetime,
 )
 from assume.strategies import (
@@ -44,6 +45,7 @@ class UnitsOperator(Role):
         available_markets (list[MarketConfig]): The available markets.
         registered_markets (dict[str, MarketConfig]): The registered markets.
         last_sent_dispatch (int): The last sent dispatch.
+        last_executed_dispatch (int): The time until which the dispatch of all units was executed.
         portfolio_strategies (UnitOperatorStrategy): The portfolio strategy.
         valid_orders (defaultdict): The valid orders.
         units (dict[str, BaseUnit]): The units.
@@ -68,6 +70,9 @@ class UnitsOperator(Role):
         self.available_markets = available_markets
         self.registered_markets: dict[str, MarketConfig] = {}
         self.last_sent_dispatch = defaultdict(lambda: 0)
+        self.last_executed_dispatch = 0
+        # the DSM component schedule is not tied to a product type, so it is tracked separately
+        self.last_sent_dsm_schedule = 0
         self.forecaster = forecaster
 
         self.portfolio_strategies = portfolio_strategies
@@ -123,6 +128,21 @@ class UnitsOperator(Role):
             1,  # register after time was updated for the first time
         )
 
+        # only operators with units have dispatch to write
+        if self.units:
+            # no market clears after the end, so the remaining dispatch is final then
+            end = max(unit.index[-1] for unit in self.units.values())
+            self.context.schedule_timestamp_task(
+                self.write_remaining_dispatch(), datetime2timestamp(end)
+            )
+
+    async def write_remaining_dispatch(self) -> None:
+        """
+        Sends the dispatch delivered after the last market clearing.
+        """
+        for product_type in list(self.valid_orders.keys()):
+            self.write_actual_dispatch(product_type)
+
     async def store_units(self) -> None:
         db_addr = self.context.data.get("output_agent_addr")
         logger.debug("store units to %s", db_addr)
@@ -136,6 +156,24 @@ class UnitsOperator(Role):
                 }
                 await self.context.send_message(
                     content=message,
+                    receiver_addr=db_addr,
+                )
+
+            # the component specification of the DSM units is static as well, but
+            # it holds one row per component parameter instead of one per unit
+            dsm_component_meta = [
+                row
+                for unit in self.units.values()
+                if hasattr(unit, "get_component_meta")
+                for row in unit.get_component_meta()
+            ]
+            if dsm_component_meta:
+                await self.context.send_message(
+                    content={
+                        "context": "write_results",
+                        "type": "dsm_component_meta",
+                        "data": dsm_component_meta,
+                    },
                     receiver_addr=db_addr,
                 )
 
@@ -376,16 +414,27 @@ class UnitsOperator(Role):
             groupby=["market_id", "unit_id"],
         )
 
+        # the units are executed once for all product types
+        last_executed = timestamp2datetime(self.last_executed_dispatch)
+        self.last_executed_dispatch = self.context.current_timestamp
+
         unit_dispatch = []
         for unit_id, unit in self.units.items():
-            # the step at last was already executed in the previous call
-            start = unit.index.align_up(last)
-            if start == last:
+            # the step at last_executed was already executed in the previous call,
+            # unless a market cleared again at the same time and changed it
+            start = unit.index.align_up(last_executed)
+            if start == last_executed and now > last_executed:
                 start += unit.index.freq
-            current_dispatch = unit.execute_current_dispatch(start, now)
-            end = now
-            dispatch = {"power": current_dispatch}
+            unit.execute_current_dispatch(start, now)
             unit.calculate_costs(start, now)
+
+            # the current step is sent with the next export, as a market clearing
+            # at the same time may still change it and its cashflow is booked later
+            start = unit.index.align_up(last_executed)
+            end = unit.index.align_up(now) - unit.index.freq
+            if start > end:
+                continue
+            dispatch = {"power": unit.outputs["energy"].loc[start:end]}
             valid_outputs = [
                 "soc",
                 "cashflow",
@@ -405,6 +454,24 @@ class UnitsOperator(Role):
 
         return market_dispatch, unit_dispatch
 
+    def get_dsm_schedule(self, last: int) -> list[dict]:
+        """
+        Collects the planned per-technology schedule of all DSM units since the last export.
+
+        Args:
+            last (int): The timestamp until which the DSM schedule was already sent.
+
+        Returns:
+            list[dict]: The schedule per unit, technology and variable.
+        """
+        now = timestamp2datetime(self.context.current_timestamp)
+        start = timestamp2datetime(last + 1)
+        dsm_schedule = []
+        for unit in self.units.values():
+            if hasattr(unit, "get_component_schedule"):
+                dsm_schedule.extend(unit.get_component_schedule(start, now))
+        return dsm_schedule
+
     def write_actual_dispatch(self, product_type: str) -> None:
         """
         Sends the actual aggregated dispatch curve to the output agent.
@@ -413,18 +480,18 @@ class UnitsOperator(Role):
             product_type (str): The type of the product.
         """
 
+        # another market of this product type may clear at the same time: its market
+        # dispatch is sent with the next export, but the units execute the current step again
         last = self.last_sent_dispatch[product_type]
-        if self.context.current_timestamp == last:
-            # stop if we exported at this time already
-            return
         self.last_sent_dispatch[product_type] = self.context.current_timestamp
 
         market_dispatch, unit_dispatch = self.get_actual_dispatch(product_type, last)
 
         now = timestamp2datetime(self.context.current_timestamp)
+        # orders ending now are kept, so that their end is sent with the next export
         self.valid_orders[product_type] = list(
             filter(
-                lambda x: x["end_time"] > now,
+                lambda x: x["end_time"] >= now,
                 self.valid_orders[product_type],
             )
         )
@@ -446,6 +513,18 @@ class UnitsOperator(Role):
                         "context": "write_results",
                         "type": "unit_dispatch",
                         "data": unit_dispatch,
+                    },
+                )
+
+            dsm_schedule = self.get_dsm_schedule(self.last_sent_dsm_schedule)
+            self.last_sent_dsm_schedule = self.context.current_timestamp
+            if dsm_schedule:
+                self.context.schedule_instant_message(
+                    receiver_addr=db_addr,
+                    content={
+                        "context": "write_results",
+                        "type": "dsm_schedule",
+                        "data": dsm_schedule,
                     },
                 )
 
