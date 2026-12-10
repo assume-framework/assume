@@ -4,6 +4,7 @@
 
 import logging
 from datetime import timedelta
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -121,6 +122,51 @@ def add_redispatch_loads(
             index=network.snapshots,
             columns=loads.index,
         )
+
+
+def read_grid(network_path: str | Path) -> dict[str, pd.DataFrame | None]:
+    network_path = Path(network_path)
+    if network_path.suffix.lower() == ".nc":
+        network = pypsa.Network()
+        network.import_from_netcdf(str(network_path))
+        generators = network.generators.rename(
+            columns={"bus": "node", "p_nom": "max_power"}
+        )
+        loads = network.loads.rename(columns={"bus": "node", "p_set": "min_power"})
+        if "max_power" not in loads.columns:
+            loads["max_power"] = 0
+        return {
+            "buses": network.buses,
+            "lines": network.lines,
+            "generators": generators,
+            "loads": loads,
+            "storage_units": None,
+        }
+
+    buses = None
+    lines = None
+    generators = None
+    loads = None
+    storage_units = None
+
+    if (network_path / "buses.csv").exists():
+        buses = pd.read_csv(network_path / "buses.csv", index_col=0)
+    if (network_path / "lines.csv").exists():
+        lines = pd.read_csv(network_path / "lines.csv", index_col=0)
+    if (network_path / "powerplant_units.csv").exists():
+        generators = pd.read_csv(network_path / "powerplant_units.csv", index_col=0)
+    if (network_path / "demand_units.csv").exists():
+        loads = pd.read_csv(network_path / "demand_units.csv", index_col=0)
+    if (network_path / "storage_units.csv").exists():
+        storage_units = pd.read_csv(network_path / "storage_units.csv", index_col=0)
+
+    return {
+        "buses": buses,
+        "lines": lines,
+        "generators": generators,
+        "loads": loads,
+        "storage_units": storage_units,
+    }
 
 
 def read_pypsa_grid(

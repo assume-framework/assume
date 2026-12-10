@@ -13,6 +13,7 @@ import pypsa
 from assume.common.grid_utils import (
     add_redispatch_generators,
     add_redispatch_loads,
+    read_grid,
     read_pypsa_grid,
 )
 
@@ -209,6 +210,27 @@ def grid_data_dict():
         "generators": generators,
         "loads": demand,
     }
+
+
+def test_read_grid_imports_pypsa_netcdf(tmp_path):
+    pypsa = pytest.importorskip("pypsa")
+    network = pypsa.Network()
+    network.add("Bus", ["bus0", "bus1"])
+    network.add("Line", "line0", bus0="bus0", bus1="bus1", x=0.1, r=0.01)
+    network.add("Generator", "gen0", bus="bus0", p_nom=100)
+    network.add("Load", "load0", bus="bus1", p_set=20)
+    network_path = tmp_path / "grid.nc"
+    network.export_to_netcdf(network_path)
+
+    grid = read_grid(network_path)
+
+    assert list(grid["buses"].index) == ["bus0", "bus1"]
+    assert list(grid["lines"].index) == ["line0"]
+    assert grid["generators"].loc["gen0", "node"] == "bus0"
+    assert grid["generators"].loc["gen0", "max_power"] == 100
+    assert grid["loads"].loc["load0", "node"] == "bus1"
+    assert grid["loads"].loc["load0", "min_power"] == 20
+    assert grid["loads"].loc["load0", "max_power"] == 0
 
 
 def test_read_pypsa_grid(grid_data_dict):
