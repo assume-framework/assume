@@ -180,14 +180,6 @@ def calculate_naive_price(
         - if there is no supply at all, the highest willingness to pay sets the price (scarcity),
         - without any bids, the price is 0.
     """
-    if config.market_mechanism not in ("pay_as_clear", "pay_as_bid"):
-        log.info(
-            "Price forecast for market '%s' (%s) uses a merit order of simple bids, "
-            "block orders and grid constraints are not considered.",
-            config.market_id,
-            config.market_mechanism,
-        )
-
     if isinstance(index, FastIndex):
         index = index.as_datetimeindex()
     n = len(index)
