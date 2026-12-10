@@ -957,6 +957,34 @@ class World:
     ):
         units = self.units.values()  # make same object for cache
         markets = self.markets.values()  # make same object for cache
+        forecasters = [unit.forecaster for unit in units]
+        forecasters.extend(
+            operator.forecaster
+            for operator in self.unit_operators.values()
+            if operator.forecaster is not None
+        )
+        for market in markets:
+            if (
+                market.product_type != "energy"
+                or market.market_mechanism in ("pay_as_clear", "pay_as_bid")
+                or (
+                    forecast_df is not None
+                    and f"price_{market.market_id}" in forecast_df.columns
+                )
+            ):
+                continue
+            if any(
+                forecaster.forecast_algorithms.get("price", "price_naive_forecast")
+                == "price_naive_forecast"
+                for forecaster in forecasters
+            ):
+                logger.info(
+                    "Price forecast for market '%s' (%s) uses a merit order of simple bids, "
+                    "block orders and grid constraints are not considered.",
+                    market.market_id,
+                    market.market_mechanism,
+                )
+
         registries = get_forecast_registries()
         for unit in self.units.values():
             if unit.forecaster._registries is None:
