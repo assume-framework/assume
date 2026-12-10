@@ -31,6 +31,13 @@ from assume.common.forecaster import (
     UnitForecaster,
     UnitsOperatorForecaster,
 )
+try:
+    from assume.common.grid_utils import read_grid
+except:
+    logging.warning(
+        "Could not import read_grid from assume.common.grid_utils. "
+        "This may be due to missing dependency for pypsa."
+    )
 from assume.common.market_objects import MarketConfig, MarketProduct
 from assume.common.utils import (
     adjust_unit_operator_for_learning,
@@ -424,34 +431,6 @@ def load_market_configs(
         )
         for market_id, market_params in config["markets_config"].items()
     ]
-
-
-def read_grid(network_path: str | Path) -> dict[str, pd.DataFrame | None]:
-    network_path = Path(network_path)
-    buses = None
-    lines = None
-    generators = None
-    loads = None
-    storage_units = None
-
-    if (network_path / "buses.csv").exists():
-        buses = pd.read_csv(network_path / "buses.csv", index_col=0)
-    if (network_path / "lines.csv").exists():
-        lines = pd.read_csv(network_path / "lines.csv", index_col=0)
-    if (network_path / "powerplant_units.csv").exists():
-        generators = pd.read_csv(network_path / "powerplant_units.csv", index_col=0)
-    if (network_path / "demand_units.csv").exists():
-        loads = pd.read_csv(network_path / "demand_units.csv", index_col=0)
-    if (network_path / "storage_units.csv").exists():
-        storage_units = pd.read_csv(network_path / "storage_units.csv", index_col=0)
-
-    return {
-        "buses": buses,
-        "lines": lines,
-        "generators": generators,
-        "loads": loads,
-        "storage_units": storage_units,
-    }
 
 
 def add_units(
