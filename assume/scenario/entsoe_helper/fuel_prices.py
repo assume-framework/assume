@@ -221,20 +221,40 @@ class InstratFuelPrices:
         # shorter than one month still contain an observation
         query_start = start - timedelta(days=INSTRAT_LOOKBACK_DAYS["coal"])
         coal_data = self._download(COAL_URL, query_start, end)
-        if not coal_data.empty:
+        coal_price_column = next(
+            (
+                column
+                for column in ("pscmi1_pln_per_gj", "PSCMI1 PLN per GJ")
+                if column in coal_data.columns
+            ),
+            None,
+        )
+        if coal_price_column is not None:
             pln_eur = self._pln_to_eur(coal_data.index)
-            steam_coal_eur_per_gj = coal_data["PSCMI1 PLN per GJ"] * pln_eur
+            steam_coal_eur_per_gj = coal_data[coal_price_column] * pln_eur
             # EUR/GJ -> EUR/MWh thermal (1 GJ = 277.8 kWh)
             series = _sanitize_daily_prices(
                 steam_coal_eur_per_gj / GJ_TO_KWH * 1e3,
                 "hard coal",
                 _COAL_FALLBACK_EUR_MWH,
             )
+        elif not coal_data.empty:
+            logger.warning(
+                "instrat.pl coal response is missing a supported price column "
+                "(found %s); using fallback %.1f €/MWh",
+                list(coal_data.columns),
+                _COAL_FALLBACK_EUR_MWH,
+            )
+            series = pd.Series(
+                _COAL_FALLBACK_EUR_MWH,
+                index=[coal_data.index[0]],
+                name="hard coal",
+            )
         else:
             series = self._empty_fallback(start, _COAL_FALLBACK_EUR_MWH, "hard coal")
         series = series.resample("D").ffill().bfill()
         # never cache fallback prices: they may stem from a transient failure
-        if use_cache and not coal_data.empty:
+        if use_cache and coal_price_column is not None:
             self._write_cache(cache_path, series)
         return series
 
