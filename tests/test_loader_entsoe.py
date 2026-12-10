@@ -583,6 +583,44 @@ def test_coal_price_lookback_covers_short_window(tmp_path, hourly_index):
     assert prices["gas"].iloc[0] == pytest.approx(25.0)
 
 
+def test_coal_price_accepts_current_instrat_column_name(tmp_path):
+    client = InstratFuelPrices(cache_dir=tmp_path)
+    monthly = pd.DataFrame(
+        {"pscmi1_pln_per_gj": [23.59]}, index=pd.to_datetime(["2024-01-01"])
+    )
+    index = monthly.index
+
+    with (
+        patch.object(client, "_download", return_value=monthly),
+        patch.object(
+            InstratFuelPrices,
+            "_pln_to_eur",
+            return_value=pd.Series(0.25, index=index),
+        ),
+    ):
+        prices = client.get_coal_price(
+            datetime(2024, 1, 1), datetime(2024, 1, 2), use_cache=False
+        )
+
+    expected = 23.59 * 0.25 / (1e6 / 3600) * 1e3
+    assert prices.iloc[0] == pytest.approx(expected)
+
+
+def test_coal_price_falls_back_on_unrecognized_response(tmp_path):
+    client = InstratFuelPrices(cache_dir=tmp_path)
+    response = pd.DataFrame(
+        {"unexpected_column": [23.59]}, index=pd.to_datetime(["2024-01-01"])
+    )
+
+    with patch.object(client, "_download", return_value=response):
+        prices = client.get_coal_price(
+            datetime(2024, 1, 1), datetime(2024, 1, 2), use_cache=True
+        )
+
+    assert prices.iloc[0] == _COAL_FALLBACK_EUR_MWH
+    assert not any(tmp_path.rglob("*.csv"))
+
+
 def test_fuel_prices_fallback_on_empty_download(tmp_path, hourly_index):
     client = InstratFuelPrices(cache_dir=tmp_path)
     with patch.object(InstratFuelPrices, "_download", return_value=pd.DataFrame()):
