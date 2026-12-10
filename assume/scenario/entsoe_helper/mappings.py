@@ -70,7 +70,6 @@ BIDDING_ZONE_LOCATIONS: dict[str, tuple[float, float]] = {
     "IT_SUD": (40.70, 16.50),
     "XK": (42.60, 20.90),
     "LT": COUNTRY_LOCATIONS["LT"],
-    "LU_BZN": COUNTRY_LOCATIONS["LU"],
     "LV": COUNTRY_LOCATIONS["LV"],
     "ME": (42.70, 19.30),
     "MD": (47.00, 28.80),
