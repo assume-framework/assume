@@ -27,6 +27,11 @@ import pypsa
 
 from tools.create_zonal_orderbooks import create_zonal_orderbooks, normalize_zone_label
 from tools.preprocess_orders import preprocess_orders
+from tools.create_pypsa_network import (
+    delivery_day_grid,
+    inject_delivery_day_load,
+    rescale_must_run_floor,
+)
 
 from . import config as cfg
 
@@ -64,88 +69,6 @@ def resolve_delivery_date(day: cfg.DayConfig) -> datetime:
 # =============================================================================
 # Network preparation
 # =============================================================================
-def align_network_snapshots(
-    network: pypsa.Network,
-    delivery_date: datetime,
-    periods: int = 96,
-    freq: str = "15min",
-) -> None:
-    """
-    Assign the delivery-day timestamps to the network, in place.
-
-    Snapshot i receives delivery_date + i * freq. Time-dependent data keep
-    their values; only the time index is replaced.
-    """
-    old_snapshots = network.snapshots
-
-    if isinstance(old_snapshots, pd.MultiIndex):
-        raise ValueError("Multi-period networks (investment periods) are not supported.")
-
-    if len(old_snapshots) != periods:
-        raise ValueError(
-            f"The network has {len(old_snapshots)} snapshots; exactly "
-            f"{periods} are required to map them onto the delivery day."
-        )
-
-    if not old_snapshots.is_monotonic_increasing:
-        raise ValueError(
-            "Network snapshots are not in chronological order. Positional "
-            "reassignment would shuffle the time series."
-        )
-
-    first = pd.Timestamp(old_snapshots[0])
-    if first != first.normalize():
-        logger.warning(
-            "First network snapshot is %s (not 00:00). Positional mapping "
-            "assumes snapshot 1 = first quarter hour of the day.",
-            first,
-        )
-
-    new_snapshots = pd.date_range(
-        start=pd.Timestamp(delivery_date).normalize(),
-        periods=periods,
-        freq=freq,
-        name=old_snapshots.name,
-    )
-
-    if old_snapshots.equals(new_snapshots):
-        return
-
-    load_before = (
-        network.loads_t.p_set.to_numpy(copy=True)
-        if not network.loads_t.p_set.empty
-        else None
-    )
-
-    # 1) Replace the index of every time-dependent table (values untouched).
-    for component in network.components:
-        tables = getattr(component, "dynamic", None)
-        if tables is None:
-            tables = component.pnl  # older PyPSA versions
-
-        for table in tables.values():
-            if len(table.index) == periods:
-                table.index = new_snapshots
-
-    network.snapshot_weightings.index = new_snapshots
-
-    # 2) Synchronise PyPSA's internal snapshot state.
-    network.set_snapshots(new_snapshots)
-
-    # 3) Safety check: load time series must be unchanged.
-    if load_before is not None:
-        load_after = network.loads_t.p_set.to_numpy()
-        if load_after.shape != load_before.shape or not (
-            (load_after == load_before) | (pd.isna(load_after) & pd.isna(load_before))
-        ).all():
-            raise RuntimeError("Load time series changed during snapshot reassignment.")
-
-    logger.info(
-        "Network snapshots reassigned: %s ... %s -> %s ... %s",
-        old_snapshots[0], old_snapshots[-1], new_snapshots[0], new_snapshots[-1],
-    )
-
-
 def normalize_network_zone_labels(network: pypsa.Network, zone_column: str) -> None:
     """Normalize numeric zone values to unambiguous labels such as Z1."""
     if zone_column not in network.buses.columns:
@@ -154,18 +77,30 @@ def normalize_network_zone_labels(network: pypsa.Network, zone_column: str) -> N
     network.buses[zone_column] = network.buses[zone_column].map(normalize_zone_label)
 
 
-def validate_network_snapshots(network: pypsa.Network, delivery_date: datetime) -> None:
-    """Require all 96 quarter-hourly snapshots for the delivery day."""
-    required = pd.date_range(
-        start=pd.Timestamp(delivery_date).normalize(), periods=96, freq="15min"
-    )
-    missing = required.difference(pd.Index(network.snapshots))
+def validate_network_snapshots(
+    network: pypsa.Network,
+    delivery_date: datetime,
+) -> None:
+    """Require exactly the selected ordinary delivery day's 96 MTUs."""
+    required = delivery_day_grid(delivery_date).tz_localize(None)
 
-    if not missing.empty:
+    if isinstance(network.snapshots, pd.MultiIndex):
+        raise ValueError("Multi-period networks are unsupported.")
+
+    actual = pd.DatetimeIndex(network.snapshots)
+
+    if not actual.equals(required):
         raise ValueError(
-            "The PyPSA network must contain all 96 15-minute snapshots for "
-            f"{pd.Timestamp(delivery_date).date()}. Missing: {list(missing)}"
+            "Network snapshots must exactly match the selected "
+            "delivery day's 96 quarter-hour intervals."
         )
+
+    loads = network.loads_t.p_set.reindex(
+        index=required,
+        columns=network.loads.index,
+    )
+    if not np.isfinite(loads.to_numpy(dtype=float)).all():
+        raise ValueError("The selected daily load profile is incomplete.")
 
 
 def scale_line_capacities(
@@ -206,13 +141,21 @@ def load_network(
     scaling: Mapping[str, float] | None,
     verbose: bool = True,
 ) -> pypsa.Network:
-    """Load the original network and prepare it (labels, snapshots, scaling)."""
+    """Load static topology, inject actual daily demand and apply scaling."""
     network = pypsa.Network(str(cfg.NETWORK_FILE))
 
     normalize_network_zone_labels(network, cfg.ZONE_COLUMN)
-    if cfg.ALIGN_SNAPSHOTS:
-        align_network_snapshots(network, delivery_date)
+
+    # No positional reassignment: select the actual day from the annual CSV.
+    inject_delivery_day_load(network, delivery_date)
     validate_network_snapshots(network, delivery_date)
+
+    # Each import starts from unchanged template generator floors.
+    rescale_must_run_floor(
+        network,
+        safety_margin=cfg.MUST_RUN_SAFETY_MARGIN,
+    )
+
     scale_line_capacities(network, scaling, verbose=verbose)
     return network
 

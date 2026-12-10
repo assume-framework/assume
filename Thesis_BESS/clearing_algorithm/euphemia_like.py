@@ -33,7 +33,7 @@ import tempfile
 import logging
 from collections import defaultdict
 from datetime import timedelta
-from operator import itemgetter
+#from operator import itemgetter
 from pathlib import Path
 from time import perf_counter 
 from collections.abc import Mapping
@@ -3070,7 +3070,7 @@ class ComplexClearingRole(MarketRole):
 
         price_floor = self.marketconfig.param_dict.get(
             "price_floor",
-            -500.0,
+            -600.0,
         )
         price_cap = self.marketconfig.param_dict.get(
             "price_cap",

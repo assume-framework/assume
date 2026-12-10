@@ -929,7 +929,7 @@ class ClearingTestTool:
                 )
             ],
             "maximum_bid_price": 4000.0,
-            "minimum_bid_price": -500.0,
+            "minimum_bid_price": -600.0,
             "maximum_bid_volume": 1e6,
             "additional_fields": [
                 "bid_type",
@@ -1213,7 +1213,7 @@ class ClearingTestTool:
         ]
 
         config = self.clearing_algorithm.marketconfig
-        price_floor = float(config.param_dict.get("price_floor", -500.0))
+        price_floor = float(config.param_dict.get("price_floor", -600.0))
         price_cap = float(config.param_dict.get("price_cap", 4000.0))
 
         timestamps = sorted(

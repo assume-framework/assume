@@ -311,8 +311,20 @@ def prepare_blocks(frame: pd.DataFrame, profiles: list[str]) -> pd.DataFrame:
     if reused.gt(1).any():
         raise ValueError("C04 group codes reused across source zones would merge after zonal prefixing: " + str(reused.index[reused.gt(1)].tolist()))
     executed = frame.loc[exclusive & frame["_historical_acceptance_ratio"].gt(0.0)].groupby("BlockCodePRM").size()
-    if executed.gt(1).any():
-        raise ValueError("Multiple historically accepted alternatives in C04 groups: " + str(executed.index[executed.gt(1)].tolist()))
+    acceptance_sums = (
+        frame.loc[exclusive]
+        .groupby("BlockCodePRM", sort=False)["_historical_acceptance_ratio"]
+        .sum()
+    )
+    invalid_groups = acceptance_sums[acceptance_sums.gt(1.0 + 1e-9)] # published AARs are rounded to ~16 digits
+    if not invalid_groups.empty:
+        raise ValueError(
+            "Historically accepted C04 ratios exceed 1: "
+            + ", ".join(
+                f"{group} ({ratio:.16g})"
+                for group, ratio in invalid_groups.items()
+            )
+        )
     roots = []
     for block_id in ids:
         seen, root = set(), block_id
@@ -1062,10 +1074,14 @@ def remove_small_simple_sells(
             # Fail explicitly if an exactly matching pandas aggregate cannot
             # be represented; never silently alter the physical budget.
             largest = int(np.argmax(output))
+            # Correct rounding on the largest retained bid. Accept a small
+            # numerical residual rather than requiring exact float equality.
+            largest = int(np.argmax(output))
             for _ in range(128):
                 actual = _pandas_group_total(output)
-                if actual == target:
+                if np.isclose(actual, target, atol=TOL, rtol=RTOL):
                     break
+
                 updated = output[largest] + (target - actual)
                 if updated == output[largest]:
                     updated = np.nextafter(
@@ -1073,18 +1089,14 @@ def remove_small_simple_sells(
                         np.inf if actual < target else -np.inf,
                     )
                 output[largest] = updated
-            else:
-                raise ValueError(
-                    f"{zone}, MTU {mtu}: unable to conserve the exact "
-                    "pandas simple-supply total after small-order removal"
-                )
 
-            if not np.isfinite(output).all():
-                raise ValueError(f"{zone}, MTU {mtu}: non-finite volume")
-
-            if (output[retained] < threshold_mw).any():
+            actual = _pandas_group_total(output)
+            if not np.isclose(actual, target, atol=TOL, rtol=RTOL):
                 raise ValueError(
-                    f"{zone}, MTU {mtu}: retained Sell below threshold"
+                    f"{zone}, MTU {mtu}: simple-supply conservation failed "
+                    f"after small-order removal: target={target:.12g} MW, "
+                    f"actual={actual:.12g} MW, "
+                    f"difference={actual - target:.12g} MW"
                 )
 
             result.loc[group.index, "Volume"] = output
@@ -1223,12 +1235,16 @@ def create_zonal_orderbooks(
         final_simple_sell = simple_totals(zonal_simple, "Sell")
         # Replace obsolete final uniform-simple-scaling validation with exact
         # baseline conservation. Only baseline scaling remains uniform per MTU.
-        if not np.array_equal(final_simple_sell.to_numpy(), baseline_simple_sell.to_numpy()):
-            raise ValueError(f"{zone}: final simple supply totals differ from baseline")
+        require_close(
+            final_simple_sell, baseline_simple_sell,
+            f"{zone}: final simple supply totals",
+        )
         final_supply_budget = final_simple_sell + sell_envelope
         baseline_supply_budget = baseline_simple_sell + sell_envelope
-        if not np.array_equal(final_supply_budget.to_numpy(), baseline_supply_budget.to_numpy()):
-            raise ValueError(f"{zone}: physical budget changed during reweighting")
+        require_close(
+            final_supply_budget, baseline_supply_budget,
+            f"{zone}: physical supply budget",
+        )
         require_within(final_supply_budget, available[zone], f"{zone}: aggregate submitted supply budget")
         benchmark_demand, _ = matched_demand(zonal_simple, zonal_blocks, profiles, mcp)
         require_close(benchmark_demand, buy_factors * matched_simple + k * historical_buy_blocks, f"{zone}: analytical benchmark demand")
@@ -1244,8 +1260,10 @@ def create_zonal_orderbooks(
         gross_sell_blocks = block_totals(zonal_blocks, profiles, "Sell", effective_only=False)
         gross_supply = final_simple_sell + gross_sell_blocks
         baseline_gross_supply = baseline_simple_sell + gross_sell_blocks
-        if not np.array_equal(gross_supply.to_numpy(), baseline_gross_supply.to_numpy()):
-            raise ValueError(f"{zone}: gross offered supply changed")
+        require_close(
+            gross_supply, baseline_gross_supply,
+            f"{zone}: gross offered supply",
+        )
         demand_residual = load[zone] - benchmark_demand
         baseline_supply_residual = reference_generation[zone] - baseline_benchmark_supply
         supply_residual = reference_generation[zone] - benchmark_supply

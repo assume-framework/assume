@@ -201,16 +201,43 @@ def build_pairs(bench: pd.DataFrame, sim: pd.DataFrame) -> pd.DataFrame:
 
 
 def build_thresholds(bench: pd.DataFrame) -> pd.DataFrame:
-    """theta = mean + k * std of the benchmark no-storage price (per case)."""
+    """Benchmark no-storage price statistics and primary spike threshold."""
+    columns = [
+        "case",
+        "mean_price",
+        "std_price",
+        "n_benchmark_baseline_mtus",
+        "theta",
+        "flat_baseline",
+        "spike_threshold_usable",
+    ]
+
     if bench.empty:
-        return pd.DataFrame(columns=["case", "mean_price", "std_price", "theta"])
+        return pd.DataFrame(columns=columns)
+
     base = bench.loc[bench["scenario"] == NO].groupby("case")["price"]
+
     out = pd.DataFrame({
         "mean_price": base.mean(),
         "std_price": base.std(ddof=cfg.SPIKE_STD_DDOF),
+        "n_benchmark_baseline_mtus": base.count(),
     })
-    out["theta"] = out["mean_price"] + cfg.SPIKE_N_STD * out["std_price"]
-    return out.reset_index()
+
+    out["theta"] = (
+        out["mean_price"] + cfg.SPIKE_N_STD * out["std_price"]
+    )
+    out["flat_baseline"] = (
+        out["std_price"].notna()
+        & (out["std_price"] <= cfg.SPIKE_FLAT_STD_TOL)
+    )
+    out["spike_threshold_usable"] = (
+        (out["n_benchmark_baseline_mtus"] >= 2)
+        & np.isfinite(out["mean_price"])
+        & np.isfinite(out["std_price"])
+        & ~out["flat_baseline"]
+    )
+
+    return out.reset_index()[columns]
 
 
 def build_context(results: dict) -> Context:
@@ -368,22 +395,124 @@ def _dispatch_agreement(g, ctx):
 # Spike metric blocks (one price series: benchmark or one simulator method)
 # Columns: price, p0 (same source without storage), theta
 # =============================================================================
+def _spike_threshold_usable(group: pd.DataFrame) -> bool:
+    value = group["spike_threshold_usable"].iloc[0]
+    return bool(value) if pd.notna(value) else False
+
+
+def _count_spike_episodes(
+    frame: pd.DataFrame,
+    price_column: str,
+    theta: float,
+) -> int:
+    """Count runs of observed, consecutive spike MTUs."""
+    valid = (
+        frame.dropna(subset=["time", price_column])
+        .sort_values("time")
+    )
+
+    if valid.empty:
+        return 0
+
+    spike = valid[price_column] >= theta
+    consecutive = valid["time"].diff().eq(
+        pd.Timedelta(hours=cfg.MTU_HOURS)
+    )
+
+    starts = spike & (
+        ~spike.shift(fill_value=False) | ~consecutive
+    )
+    return int(starts.sum())
+
+
 @SPIKES.register("capacity")
 def _spike_capacity(g, ctx):
     n = int(g["storage_order_count"].iloc[0])
-    return {"storage_order_count": n, "storage_power_mw": n * cfg.ORDER_POWER_MW,
-            "spike_threshold": float(g["theta"].iloc[0])}
+    flat = g["flat_baseline"].iloc[0]
+
+    return {
+        "storage_order_count": n,
+        "storage_power_mw": n * cfg.ORDER_POWER_MW,
+        "spike_threshold": float(g["theta"].iloc[0]),
+        "n_benchmark_baseline_mtus": (
+            g["n_benchmark_baseline_mtus"].iloc[0]
+        ),
+        "flat_baseline": bool(flat) if pd.notna(flat) else False,
+        "spike_threshold_usable": _spike_threshold_usable(g),
+    }
 
 
 @SPIKES.register("duration")
 def _spike_duration(g, ctx):
-    spike = g["price"] >= g["theta"].iloc[0]
-    return {"n_spike_mtus": int(spike.sum()), "spike_hours": float(spike.sum()) * cfg.MTU_HOURS}
+    if not _spike_threshold_usable(g):
+        return {"n_spike_mtus": NAN, "spike_hours": NAN}
+
+    prices = g["price"].dropna()
+    if prices.empty:
+        return {"n_spike_mtus": NAN, "spike_hours": NAN}
+
+    n_spikes = int((prices >= g["theta"].iloc[0]).sum())
+
+    return {
+        "n_spike_mtus": n_spikes,
+        "spike_hours": n_spikes * cfg.MTU_HOURS,
+    }
+
+
+@SPIKES.register("episodes")
+def _spike_episodes(g, ctx):
+    if not _spike_threshold_usable(g):
+        return {
+            "n_spike_episodes": NAN,
+            "episode_series_contiguous": False,
+        }
+
+    valid = g.dropna(subset=["time", "price"]).sort_values("time")
+
+    contiguous = (
+        len(valid) == cfg.EXPECTED_MTUS
+        and not valid["time"].duplicated().any()
+        and valid["time"].diff().iloc[1:].eq(
+            pd.Timedelta(hours=cfg.MTU_HOURS)
+        ).all()
+    )
+
+    return {
+        "n_spike_episodes": (
+            _count_spike_episodes(valid, "price", g["theta"].iloc[0])
+            if not valid.empty else NAN
+        ),
+        "episode_series_contiguous": bool(contiguous),
+    }
 
 
 @SPIKES.register("exceedance")
 def _spike_exceedance(g, ctx):
-    return {"mean_exceedance": (g["price"] - g["theta"].iloc[0]).clip(lower=0.0).mean()}
+    if not _spike_threshold_usable(g):
+        return {
+            "mean_exceedance": NAN,
+            "mean_exceedance_conditional": NAN,
+        }
+
+    prices = g["price"].dropna()
+    if prices.empty:
+        return {
+            "mean_exceedance": NAN,
+            "mean_exceedance_conditional": NAN,
+        }
+
+    theta = g["theta"].iloc[0]
+    exceedance = (prices - theta).clip(lower=0.0)
+    spikes = prices >= theta
+
+    return {
+        # Average over all available MTUs.
+        "mean_exceedance": exceedance.mean(),
+        # Average only over MTUs classified as spikes.
+        "mean_exceedance_conditional": (
+            exceedance[spikes].mean() if spikes.any() else NAN
+        ),
+    }
 
 
 @SPIKES.register("peak")
@@ -393,22 +522,62 @@ def _spike_peak(g, ctx):
 
 @SPIKES.register("baseline_set")
 def _spike_baseline(g, ctx):
-    """Effect on the fixed set S0 of no-storage spike MTUs."""
+    """Response on benchmark-defined no-storage spike MTUs."""
+    if not _spike_threshold_usable(g):
+        return {
+            "n_initial_benchmark_spikes": NAN,
+            "mean_dp_on_benchmark_spikes": NAN,
+            "share_below_on_benchmark_spikes": NAN,
+        }
+
     theta = g["theta"].iloc[0]
-    s0 = g["p0"] >= theta
-    dp = g["price"] - g["p0"]
-    n0 = int(s0.sum())
+
+    valid = (
+        g["p0_benchmark"].notna()
+        & g["p0"].notna()
+        & g["price"].notna()
+    )
+    initial_spike = valid & (g["p0_benchmark"] >= theta)
+    n_spikes = int(initial_spike.sum())
+
+    if not n_spikes:
+        return {
+            "n_initial_benchmark_spikes": 0,
+            "mean_dp_on_benchmark_spikes": NAN,
+            "share_below_on_benchmark_spikes": NAN,
+        }
+
     return {
-        "n_baseline_spikes": n0,
-        "mean_dp_baseline_spikes": dp[s0].mean() if n0 else NAN,
-        "share_baseline_spikes_resolved": float(((g["price"] < theta) & s0).sum()) / n0 if n0 else NAN,
+        "n_initial_benchmark_spikes": n_spikes,
+        # Each source's change is relative to its own no-storage price.
+        "mean_dp_on_benchmark_spikes": (
+            g.loc[initial_spike, "price"]
+            - g.loc[initial_spike, "p0"]
+        ).mean(),
+        "share_below_on_benchmark_spikes": float(
+            (g.loc[initial_spike, "price"] < theta).mean()
+        ),
     }
 
 
 @SPIKES.register("new_spikes")
 def _spike_new(g, ctx):
+    """New spikes relative to the same source's no-storage series."""
+    if not _spike_threshold_usable(g):
+        return {"n_new_spikes": NAN}
+
     theta = g["theta"].iloc[0]
-    return {"n_new_spikes": int(((g["price"] >= theta) & (g["p0"] < theta)).sum())}
+    valid = g["p0"].notna() & g["price"].notna()
+
+    if not valid.any():
+        return {"n_new_spikes": NAN}
+
+    new_spike = (
+        valid
+        & (g["p0"] < theta)
+        & (g["price"] >= theta)
+    )
+    return {"n_new_spikes": int(new_spike.sum())}
 
 
 # =============================================================================
@@ -743,21 +912,67 @@ def _bench_spillover(ctx: Context) -> pd.DataFrame:
 # =============================================================================
 def _spike_frame(ctx: Context) -> pd.DataFrame:
     parts = []
+
     if not ctx.bench.empty:
-        b = ctx.bench[["case", "scenario", "storage_order_count", "time", "price"]].copy()
-        b["source"], b["mode"] = "benchmark", "benchmark"
+        b = ctx.bench[
+            ["case", "scenario", "storage_order_count", "time", "price"]
+        ].copy()
+        b["source"] = "benchmark"
+        b["mode"] = "benchmark"
         parts.append(b)
+
     if not ctx.sim.empty:
-        s = ctx.sim[["case", "method", "mode", "scenario", "storage_order_count", "time", "price"]].copy()
+        s = ctx.sim[
+            [
+                "case", "method", "mode", "scenario",
+                "storage_order_count", "time", "price",
+            ]
+        ].copy()
         parts.append(s.rename(columns={"method": "source"}))
+
     if not parts:
         return pd.DataFrame()
 
     series = pd.concat(parts, ignore_index=True)
-    p0 = series.loc[series["scenario"] == NO, ["case", "source", "mode", "time", "price"]].rename(
-        columns={"price": "p0"})
-    series = series.merge(p0, on=["case", "source", "mode", "time"], how="left", validate="many_to_one")
-    return series.merge(ctx.thresholds[["case", "theta"]], on="case", how="left")
+
+    # Each source's own no-storage price.
+    own_baseline = series.loc[
+        series["scenario"] == NO,
+        ["case", "source", "mode", "time", "price"],
+    ].rename(columns={"price": "p0"})
+
+    series = series.merge(
+        own_baseline,
+        on=["case", "source", "mode", "time"],
+        how="left",
+        validate="many_to_one",
+    )
+
+    # Common benchmark no-storage price for spike-event classification.
+    benchmark_baseline = ctx.bench.loc[
+        ctx.bench["scenario"] == NO,
+        ["case", "time", "price"],
+    ].rename(columns={"price": "p0_benchmark"})
+
+    series = series.merge(
+        benchmark_baseline,
+        on=["case", "time"],
+        how="left",
+        validate="many_to_one",
+    )
+
+    return series.merge(
+        ctx.thresholds[
+            [
+                "case", "theta", "flat_baseline",
+                "spike_threshold_usable",
+                "n_benchmark_baseline_mtus",
+            ]
+        ],
+        on="case",
+        how="left",
+        validate="many_to_one",
+    )
 
 
 @table("rq3_spikes")
@@ -822,6 +1037,152 @@ def _rq3_comparison(ctx: Context) -> pd.DataFrame:
     out = out.rename(columns={"source": "method"})
     return with_case_info(out.sort_values(["case", "method", "storage_order_count"]), ctx)
 
+
+@table("rq3_paired_spike_sensitivity")
+def _rq3_paired_spike_sensitivity(ctx: Context) -> pd.DataFrame:
+    """Paired spike comparison under the primary and sensitivity thresholds."""
+    if ctx.pairs.empty:
+        return pd.DataFrame()
+
+    multiples = sorted({
+        float(cfg.SPIKE_N_STD),
+        *(
+            float(k)
+            for k in getattr(cfg, "SPIKE_SENSITIVITY_N_STDS", ())
+        ),
+    })
+
+    if any(not np.isfinite(k) or k < 0 for k in multiples):
+        raise ValueError("Spike threshold multiples must be finite and non-negative.")
+
+    thresholds = ctx.thresholds.set_index("case")
+    baseline = ctx.bench.loc[ctx.bench["scenario"] == NO]
+    rows = []
+
+    keys = ["case", "method", "mode", "scenario"]
+
+    for key, group in ctx.pairs.groupby(keys, sort=False):
+        case, method, mode, scenario = key
+
+        if case not in thresholds.index:
+            continue
+
+        stats = thresholds.loc[case]
+        usable = bool(stats["spike_threshold_usable"])
+
+        if group["time"].duplicated().any():
+            raise ValueError(
+                f"Duplicate paired spike timestamps for {key}."
+            )
+
+        required = ["p0_b", "p1_b", "p0_s", "p1_s"]
+        valid = group.dropna(subset=["time", *required]).copy()
+
+        finite = np.isfinite(valid[required]).all(axis=1)
+        valid = valid.loc[finite].sort_values("time")
+
+        baseline_prices = baseline.loc[
+            baseline["case"] == case, "price"
+        ].dropna()
+
+        for k in multiples:
+            theta = float(stats["mean_price"] + k * stats["std_price"])
+
+            row = {
+                "case": case,
+                "method": method,
+                "mode": mode,
+                "scenario": scenario,
+                "storage_order_count": int(
+                    group["storage_order_count"].iloc[0]
+                ),
+                "threshold_std_multiple": k,
+                "is_primary_threshold": bool(k == cfg.SPIKE_N_STD),
+                "spike_threshold": theta,
+                "flat_baseline": bool(stats["flat_baseline"]),
+                "spike_threshold_usable": usable,
+                "n_benchmark_baseline_mtus": len(baseline_prices),
+                "n_paired_mtus": len(valid),
+            }
+
+            if not usable or valid.empty:
+                rows.append(row)
+                continue
+
+            benchmark_initial = valid["p0_b"] >= theta
+            simulator_initial = valid["p0_s"] >= theta
+            benchmark_after = valid["p1_b"] >= theta
+            simulator_after = valid["p1_s"] >= theta
+
+            common_initial = benchmark_initial
+            n_common = int(common_initial.sum())
+
+            # Simulator spikes that are also benchmark initial spikes.
+            both_initial = common_initial & simulator_initial
+            n_both = int(both_initial.sum())
+
+            row.update({
+                "n_benchmark_initial_spikes_all_mtus": int(
+                    (baseline_prices >= theta).sum()
+                ),
+                "n_benchmark_initial_spikes_paired": n_common,
+                "n_simulator_initial_spikes_on_benchmark_set": n_both,
+
+                "mean_dp_benchmark_on_initial_spikes": (
+                    (valid.loc[common_initial, "p1_b"]
+                     - valid.loc[common_initial, "p0_b"]).mean()
+                    if n_common else NAN
+                ),
+                "mean_dp_simulator_on_initial_spikes": (
+                    (valid.loc[common_initial, "p1_s"]
+                     - valid.loc[common_initial, "p0_s"]).mean()
+                    if n_common else NAN
+                ),
+                "share_benchmark_below_on_initial_spikes": (
+                    float((~benchmark_after[common_initial]).mean())
+                    if n_common else NAN
+                ),
+                "share_simulator_below_on_initial_spikes": (
+                    float((~simulator_after[common_initial]).mean())
+                    if n_common else NAN
+                ),
+                # This denominator contains only MTUs where the simulator
+                # itself was also above the threshold before storage.
+                "share_simulator_initial_spikes_resolved_on_common_set": (
+                    float((~simulator_after[both_initial]).mean())
+                    if n_both else NAN
+                ),
+                "spike_hours_benchmark": (
+                    float(benchmark_after.sum()) * cfg.MTU_HOURS
+                ),
+                "spike_hours_simulator": (
+                    float(simulator_after.sum()) * cfg.MTU_HOURS
+                ),
+                "n_spike_episodes_benchmark": _count_spike_episodes(
+                    valid, "p1_b", theta
+                ),
+                "n_spike_episodes_simulator": _count_spike_episodes(
+                    valid, "p1_s", theta
+                ),
+                "mean_exceedance_conditional_benchmark": (
+                    (valid.loc[benchmark_after, "p1_b"] - theta).mean()
+                    if benchmark_after.any() else NAN
+                ),
+                "mean_exceedance_conditional_simulator": (
+                    (valid.loc[simulator_after, "p1_s"] - theta).mean()
+                    if simulator_after.any() else NAN
+                ),
+                "n_new_spikes_benchmark": int(
+                    (~benchmark_initial & benchmark_after).sum()
+                ),
+                "n_new_spikes_simulator": int(
+                    (~simulator_initial & simulator_after).sum()
+                ),
+            })
+
+            rows.append(row)
+
+    return with_case_info(pd.DataFrame(rows), ctx)
 
 # =============================================================================
 # Entry points

@@ -20,7 +20,6 @@ BASE_DIR = Path(__file__).resolve().parents[1]
 DATA_DIR = BASE_DIR / "data"
 OUTPUT_ROOT = BASE_DIR / "output"
 
-NETWORK_FILE = DATA_DIR / "filtered_network.nc"
 PRICES_CSV = DATA_DIR / "auction_spot_15_prices_germany_luxembourg_2026.csv"
 NET_POSITIONS_CSV = (
     DATA_DIR / "GUI_IMPLICIT_ALLOCATIONS_NET_POSITIONS_202512312300-202612312300.csv"
@@ -54,6 +53,39 @@ SIM_COUPLING_FILE_TEMPLATE = "coupling_inputs_{date}.csv"
 SIM_BLOCK_FILE_PREFIX = "all_exchanges_bbof_15"
 SIM_KAPPA_BY_ZONE = {"Z2": 1.0, "Z3": 1.0}   # neighbour size factors (coupling)
 
+
+# Original network/load input
+NETWORK_SOURCE_DIR = Path(
+    "S:/23502/5/500_ESA/ESW_51520/Aktuell/80_Masterarbeiten/"
+    "Schiebel_Simon/03_data/test_network"
+)
+RAW_LOAD_CSV = (
+    NETWORK_SOURCE_DIR / "df_bus_load_added_abroad_final.csv"
+)
+
+LOAD_PROFILE_YEAR = 2026
+LOAD_SUPPORT_DST = False       # True: Europe/Berlin; False: fixed CET
+LOAD_TIMEZONE = "Europe/Berlin" if LOAD_SUPPORT_DST else "Etc/GMT-1"
+NETWORK_ZONES = ("1", "2", "3")
+
+LOAD_PROFILE_TAG = (
+    f"{LOAD_PROFILE_YEAR}_{'dst' if LOAD_SUPPORT_DST else 'fixed_cet'}"
+)
+
+TIMESTAMPED_HOURLY_LOAD_CSV = (
+    DATA_DIR / f"load_hourly_timestamped_{LOAD_PROFILE_TAG}.csv"
+)
+QUARTER_HOURLY_LOAD_CSV = (
+    DATA_DIR / f"load_filtered_15min_{LOAD_PROFILE_TAG}.csv"
+)
+
+# Contains filtered topology and static component parameters, not annual loads.
+NETWORK_FILE = DATA_DIR / "filtered_network_template.nc"
+
+MUST_RUN_SAFETY_MARGIN = 0.75
+
+# Legacy positional snapshot reassignment is no longer used.
+ALIGN_SNAPSHOTS = False
 # =============================================================================
 # SHARED MODEL PARAMETERS
 # =============================================================================
@@ -65,8 +97,8 @@ CARRIER_ALPHA = 0.5           # TODO decide on a value (as in the original)
 
 # Line capacity adjustments to ensure binding CNECs: {line: factor on s_nom}
 LINE_CAPACITY_SCALING = {
-    "Line_114": 0.5,
-    "Line_187": 0.5,
+    #"Line_114": 0.75,
+    #"Line_187": 0.75,
 }
 
 COPPER_PLATE_ZONE = "CP"
@@ -74,8 +106,8 @@ STORAGE_ZONE = "Z1"
 
 # One storage order (MWh, MW, EUR/MWh). Single source of truth for the
 # benchmark, the simulator specification and the result checks.
-ORDER_ENERGY_MWH = 300.0
-ORDER_POWER_MW = 150.0
+ORDER_ENERGY_MWH = 400.0
+ORDER_POWER_MW = 200.0
 EFFICIENCY = 0.86
 CYCLING_COST_EUR_PER_MWH = 10.0
 END_OF_DAY_VALUE = 0.0
@@ -152,8 +184,14 @@ ANALYSIS_DISPATCH_TOL_FRACTION = 0.10  # dispatch "matched" within 10 % of insta
 ANALYSIS_ACTION_TOL_MW = 1e-3          # |net dispatch| above this = storage active
 ANALYSIS_GATE_MAE_LIMIT = 1.0          # EUR/MWh, p0 reproduction gate
 
-SPIKE_N_STD = 1                      # theta = mean + SPIKE_N_STD * std of the no-storage price TODO decide on one value
+SPIKE_N_STD = 2                      # theta = mean + SPIKE_N_STD * std of the no-storage price TODO decide on one value
 SPIKE_STD_DDOF = 0                     # 0 = population std
+# Spike-threshold sensitivity. The configured primary threshold is included
+# automatically, even if it is not listed here.
+SPIKE_SENSITIVITY_N_STDS = (1.0, 2.0)
+
+# A flat benchmark baseline does not give an informative relative threshold.
+SPIKE_FLAT_STD_TOL = 1e-9  # EUR/MWh
 
 # Drop metric blocks or whole tables without touching the code.
 ANALYSIS_DISABLED_METRICS: set[str] = set()   # e.g. {"dispatch_agreement"}
@@ -222,18 +260,17 @@ class DayConfig:
 DAYS: dict[str, DayConfig] = {
     "baseline": DayConfig(
         name="baseline",
-        simple_orders=DATA_DIR / "auction_15_aggregated_curves_germany_luxembourg_20260120.csv",
-        block_orders=DATA_DIR / "all_exchanges_bbof_15_germany_luxembourg_20260120.csv",
+        simple_orders=DATA_DIR / "auction_15_aggregated_curves_germany_luxembourg_20261026.csv",
+        block_orders=DATA_DIR / "all_exchanges_bbof_15_germany_luxembourg_20261026.csv",
         output_dir=OUTPUT_ROOT / "baseline",
-        delivery_date=datetime(2026, 1, 20),
+        delivery_date=datetime(2026, 10, 26),
     ),
-    # TODO: change to a historical day with an actual Dunkelflaute.
     "dunkelflaute": DayConfig(
         name="dunkelflaute",
-        simple_orders=DATA_DIR / "auction_15_aggregated_curves_germany_luxembourg_20261029.csv",
-        block_orders=DATA_DIR / "all_exchanges_bbof_15_germany_luxembourg_20261029.csv",
+        simple_orders=DATA_DIR / "auction_15_aggregated_curves_germany_luxembourg_20261203.csv",
+        block_orders=DATA_DIR / "all_exchanges_bbof_15_germany_luxembourg_20261203.csv",
         output_dir=OUTPUT_ROOT / "dunkelflaute",
-        delivery_date=datetime(2026, 10, 29),
+        delivery_date=datetime(2026, 12, 3),
     ),
 }
 

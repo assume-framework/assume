@@ -731,14 +731,19 @@ def read_validated_source_blocks(
             + ", ".join(invalid_acceptance)
         )
 
-    accepted_exclusive = types.eq("C04") & aar.gt(0.0)
-    accepted_counts = ids.loc[accepted_exclusive].groupby(
-        parameters.loc[accepted_exclusive], sort=False
-    ).size()
-    if accepted_counts.gt(1).any():
+    exclusive = types.eq("C04")
+    acceptance_sums = aar.loc[exclusive].groupby(
+        parameters.loc[exclusive], sort=False
+    ).sum()
+
+    invalid_groups = acceptance_sums[acceptance_sums.gt(1.0 + 1e-9)] # published AARs are rounded to ~16 digits
+    if not invalid_groups.empty:
         raise ValueError(
-            "Multiple historically accepted C04 alternatives: "
-            + ", ".join(accepted_counts.index[accepted_counts.gt(1)])
+            "Historically accepted C04 ratios exceed 1: "
+            + ", ".join(
+                f"{group} ({ratio:.16g})"
+                for group, ratio in invalid_groups.items()
+            )
         )
 
     blocks["Limit Price"] = prices
