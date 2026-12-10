@@ -5,27 +5,109 @@
 """
 EUPHEMIA-like market clearing with NTC, FBMC, and hybrid coupling.
 
-Only fixed 15-minute day-ahead market time units (MTUs) are supported.
+Only fixed 15-minute day-ahead market time units (MTUs) are supported. The
+model is a simplified re-implementation of the main mechanisms of the
+EUPHEMIA public description. It is not a replica (see "Simplifications").
 
-Simple bids are continuous period-order decisions:
+Order types
+-----------
+- Simple orders (SB): step orders, accepted continuously in [0, 1].
+    * in-the-money: fully accepted;
+    * out-of-the-money: rejected;
+    * at-the-money: accepted, partially accepted, or rejected.
+- Block orders (BB, LB): binary activation with a minimum acceptance ratio
+  (MAR). One acceptance ratio applies to the whole profile. Linked blocks
+  (child acceptance <= parent acceptance) and exclusive groups (sum of
+  acceptance ratios <= 1) are supported.
+- Storage orders (SO): continuous charge, discharge and state of charge
+  (SOC), optimised jointly with the market over the whole horizon.
 
-- in-the-money simple bids are fully accepted;
-- out-of-the-money simple bids are rejected;
-- at-the-money simple bids may be accepted, partially accepted, or rejected.
+Clearing workflow (ComplexClearingRole.clear)
+---------------------------------------------
+0. Preparation
+   The order book, market products and storage orders are validated. If a
+   flow-based region is set, the FBMC parameters (zonal PTDFs and RAM per
+   CNEC) are pre-computed from the PyPSA network (fbmc_utils.py). NTC
+   capacities are loaded if supplied. Optionally, the maximum bilateral
+   exchange (MaxBEX) is calculated for every MTU and ordered zone pair;
+   this is independent of the clearing result.
 
-Block bids retain binary activation and minimum-acceptance-ratio logic.
+1. Master problem (MILP)
+   Maximises welfare over all MTUs. Decision variables are the acceptance
+   of simple and block orders, block activation, storage schedules, zonal
+   net positions, FB net exports and NTC flows. Constraints are the block
+   logic (MAR, linked blocks, exclusive groups), the storage operation, the
+   definition of the net positions from accepted orders, the NTC capacities,
+   the FB domain (PTDF * net export <= RAM, FB net exports sum to zero) and
+   the zonal balance (net position = FB net export + net NTC export).
 
-Physical quantities remain in MW:
+2. Price feasibility (LP) and local cuts
+   The master solution is fixed (block activation and ratios, simple-order
+   acceptance, storage dispatch, NTC flows, FB net exports) and a vector of
+   zonal prices is searched that supports it:
+    * simple orders: price at or above/below the bid price for fully
+      accepted/rejected orders, equal to it for partially accepted ones;
+    * accepted blocks: non-negative surplus (linked families jointly);
+    * NTC: equal prices on a line strictly inside its limits, price order
+      according to the binding limit;
+    * FBMC: price = common reference price - sum(PTDF * CNEC shadow price),
+      with the shadow price fixed to zero on non-binding CNECs;
+    * storage: LP dual feasibility and strong duality, so that the fixed
+      dispatch is profit-maximising at the selected prices.
+   If no price vector exists, the conflicting accepted blocks are identified
+   (Gurobi IIS, or deletion-based reduction as fallback), deeply
+   in-the-money blocks (surplus > delta, default 25 EUR/MWh) are removed
+   from the conflict, and a local cut "at least one of these blocks must be
+   deactivated" is added to the master. Steps 1 and 2 are repeated until
+   the prices are feasible.
 
-- bid volumes;
-- accepted volumes;
-- net positions;
-- NTC flows and capacities;
-- FBMC PTDF/RAM constraints;
-- logged line flows.
+3. Price determination
+   Prices fixed by a partially accepted simple order are taken directly.
+   For all other zones and MTUs, the lowest and highest feasible price are
+   calculated under all joint pricing constraints. The final price vector
+   is the jointly feasible one closest to the interval midpoints (convex
+   QP, with an absolute-deviation LP as fallback).
 
-Prices remain in EUR/MWh. Welfare, block surplus, and reported energy use
-the fixed 0.25-hour MTU duration to convert MW to MWh.
+4. Volume tie-break
+   With block decisions, storage dispatch, NTC flows, FB net exports and
+   prices fixed, the simple-order volumes are determined in three stages:
+   (a) re-maximise welfare and check it against the master welfare;
+   (b) minimise the rejected volume of price-taking simple orders;
+   (c) maximise the accepted volume of at-the-money simple orders.
+   No NTC flow minimisation is run, since changing a flow could invalidate
+   the selected prices.
+
+5. Result extraction
+   Accepted and rejected orders, per-zone and per-MTU market results
+   (price, supply and demand volume), storage schedules and surplus, and,
+   if requested, NTC flows, FB net exports and CNEC diagnostics (flow, RAM,
+   slack, binding flag).
+
+Simplifications compared with EUPHEMIA
+--------------------------------------
+- Step orders only; no piecewise-linear or hybrid curves, no complex,
+  flexible or merit orders, no losses, tariffs or ramping constraints.
+- 15-minute products only; no cross-matching of different resolutions.
+- Price-conflict handling is a local-cut heuristic. It does not guarantee
+  the global optimum over the price-feasible solution space.
+- Surplus conditions are enforced for accepted blocks only. Rejected blocks
+  are not required to be out-of-the-money, and no paradoxically-rejected-
+  block reinsertion is implemented.
+- Storage orders are not part of EUPHEMIA. Their model follows the
+  assumptions documented in ``_add_storage_constraints``.
+
+Conventions and units
+---------------------
+- Supply volumes are positive, demand volumes negative. A positive net
+  position denotes a net export.
+- Physical quantities are in MW: bid volumes, accepted volumes, net
+  positions, NTC flows and capacities, FBMC PTDF/RAM constraints, logged
+  line flows and storage charge and discharge. Storage SOC is in MWh.
+- Prices are in EUR/MWh. Welfare, block surplus and reported energy use the
+  fixed 0.25-hour MTU duration to convert MW to MWh.
+- ``EPS`` is a general numerical tolerance (1e-6) and applies in the unit
+  of the compared expression. ``SIMPLE_BID_VOLUME_TOL_MW`` is used only to
+  classify simple-order acceptance for pricing.
 """
 
 import os
@@ -63,7 +145,17 @@ def _log_stage_duration(
     start_time: float,
     enabled: bool,
 ) -> None:
-    """Log elapsed wall-clock time for one clearing stage."""
+    """
+    Log the elapsed wall-clock time of one clearing stage.
+
+    Args:
+        stage_name:
+            Label printed in the log line.
+        start_time:
+            Start value taken from ``time.perf_counter()``.
+        enabled:
+            If False, nothing is logged.
+    """
     if not enabled:
         return
 
@@ -75,7 +167,7 @@ def _log_stage_duration(
         elapsed_seconds,
     )
 
-EPS = 1e-6  # TODO Decide on a good value
+EPS = 1e-6  
 
 MTU_DURATION = timedelta(minutes=15)
 MTU_DURATION_HOURS = 0.25
@@ -90,11 +182,32 @@ def classify_simple_bid_acceptance(
     acceptance: float,
     tolerance_mw: float = SIMPLE_BID_VOLUME_TOL_MW,
 ) -> str:
-    """Classify a simple bid as zero-volume, rejected, full, or partial.
+    """
+    Classify a simple bid as zero-volume, rejected, full, or partial.
 
-    The tolerance is capped below half the order volume so that rejected and
-    full classifications cannot overlap, even for very small orders.
-    This function does not modify the acceptance or the physical dispatch.
+    The classification decides which price condition applies to the bid:
+    rejected (out-of-the-money), full (in-the-money) or partial
+    (at-the-money, price equals bid price). It is used for pricing only;
+    the acceptance and the physical dispatch are not modified.
+
+    The tolerance is capped at 49 % of the order volume, so that the
+    rejected and full classes cannot overlap, even for very small orders.
+
+    Args:
+        volume:
+            Signed submitted volume in MW (supply positive, demand negative).
+        acceptance:
+            Accepted fraction in [0, 1].
+        tolerance_mw:
+            Volume tolerance in MW below which the accepted or the
+            unaccepted part is treated as zero.
+
+    Returns:
+        One of ``"zero-volume"``, ``"rejected"``, ``"full"``, ``"partial"``.
+
+    Raises:
+        ValueError: If an input is non-finite, the tolerance is negative or
+            the acceptance lies outside [0, 1].
     """
     volume = float(volume)
     acceptance = float(acceptance)
@@ -122,7 +235,16 @@ def classify_simple_bid_acceptance(
     return "partial"
 
 def _storage_orders(orders: Orderbook) -> dict[str, dict]:
-    """Return Storage Orders indexed by bid ID."""
+    """
+    Return all Storage Orders (``bid_type == "SO"``) indexed by bid ID.
+
+    Args:
+        orders:
+            Complete order book.
+
+    Returns:
+        Mapping ``bid_id -> order``. Empty if the order book has no storage.
+    """
     return {
         order["bid_id"]: order
         for order in orders
@@ -131,7 +253,25 @@ def _storage_orders(orders: Orderbook) -> dict[str, dict]:
 
 
 def _validate_storage_order_static(order: dict) -> None:
-    """Validate Storage Order fields that do not depend on the MTU horizon."""
+    """
+    Validate and convert the Storage Order fields that do not depend on the
+    MTU horizon.
+
+    Checks that ``node``, ``max_energy``, ``max_input_power``,
+    ``max_output_power`` and ``cycling_cost`` exist and that the three
+    operating limits are mappings. The scalar fields ``starting_energy``
+    (default 0), ``efficiency`` (default 1), ``end_of_day_value`` (default 0)
+    and ``cycling_cost`` are converted to finite floats in place.
+
+    Args:
+        order:
+            Storage Order dictionary. Modified in place.
+
+    Raises:
+        ValueError: If a field is missing, null, non-numeric or non-finite,
+            ``starting_energy`` or ``cycling_cost`` is negative, or
+            ``efficiency`` lies outside [0, 1].
+    """
     required_fields = {
         "node",
         "max_energy",
@@ -217,7 +357,31 @@ def _normalise_storage_series(
     snapshots: list,
     default: float | None = None,
 ) -> dict:
-    """Validate complete Storage Order time-series coverage."""
+    """
+    Validate one Storage Order time series and return it as plain floats.
+
+    The series must be a timestamp-to-value mapping that covers exactly the
+    market MTUs, with finite, non-negative values.
+
+    Args:
+        order:
+            Storage Order dictionary.
+        field:
+            Name of the time series, e.g. ``"max_energy"`` (MWh) or
+            ``"max_input_power"`` (MW).
+        snapshots:
+            Start timestamps of all market products.
+        default:
+            Constant used if the field is missing or None. If None, a missing
+            series raises an error.
+
+    Returns:
+        Dictionary ``timestamp -> float`` in the order of ``snapshots``.
+
+    Raises:
+        ValueError: If the series is missing without default, is not a
+            mapping, misses or adds timestamps, or contains invalid values.
+    """
     values = order.get(field)
 
     if values is None:
@@ -276,7 +440,25 @@ def _validate_and_normalise_storage_orders(
     orders: Orderbook,
     snapshots: list,
 ) -> None:
-    """Validate and normalise Storage Orders for the clearing horizon."""
+    """
+    Validate and normalise all Storage Orders for the clearing horizon.
+
+    For every SO, the static fields and the four operating series
+    (``max_energy``, ``max_input_power``, ``max_output_power``,
+    ``min_energy``) are checked and replaced by their normalised versions.
+    ``min_energy`` defaults to zero. Also checks
+    ``min_energy[t] <= max_energy[t]`` for every MTU.
+
+    Args:
+        orders:
+            Order book. Storage Orders are modified in place; other orders
+            are ignored.
+        snapshots:
+            Start timestamps of all market products.
+
+    Raises:
+        ValueError: If a Storage Order is invalid.
+    """
     for order in orders:
         if order.get("bid_type") != "SO":
             continue
@@ -319,7 +501,30 @@ def _add_storage_constraints(
     storage_orders: dict[str, dict],
     snapshots: list,
 ) -> None:
-    """Add continuous charge, discharge, and SOC constraints."""
+    """
+    Add the continuous operating constraints of all Storage Orders.
+
+    For every storage order and MTU:
+
+        soc[t] = soc[t-1] + 0.25 * efficiency * charge[t] - 0.25 * discharge[t]
+        min_energy[t] <= soc[t] <= max_energy[t]
+        charge[t]     <= max_input_power[t]
+        discharge[t]  <= max_output_power[t]
+
+    with ``soc[-1] = starting_energy``. The efficiency is applied on
+    charging only. Charge and discharge are not mutually exclusive.
+    No end-of-day SOC constraint is added; the terminal state only enters
+    the objective through ``end_of_day_value``.
+
+    Args:
+        model:
+            Master model that already contains ``charge``, ``discharge`` and
+            ``soc`` variables. Receives ``model.storage_constraints``.
+        storage_orders:
+            Validated Storage Orders indexed by bid ID.
+        snapshots:
+            Ordered start timestamps of all market products.
+    """
     if not storage_orders:
         return
 
@@ -367,8 +572,18 @@ def _validate_15_minute_market_products(
     """
     Validate fixed 15-minute market products.
 
-    Every product must have exactly one 15-minute duration, unique product
-    start timestamps, and start timestamps aligned to 15-minute boundaries.
+    Every product must have a duration of exactly 15 minutes, unique start
+    timestamps and start timestamps aligned to 15-minute boundaries.
+
+    Args:
+        market_products:
+            Products as ``(start, end, only_hours)`` tuples.
+
+    Returns:
+        Index of the product start timestamps in input order.
+
+    Raises:
+        ValueError: If the list is empty or a product violates the rules.
     """
     if not market_products:
         raise ValueError("At least one 15-minute market product is required.")
@@ -425,7 +640,20 @@ def _validate_15_minute_market_products(
 
 
 def get_exclusive_groups(orders: Orderbook) -> dict[object, list[str]]:
-    """Return block-bid IDs grouped by exclusive_group_id."""
+    """
+    Group block bids by their ``exclusive_group_id``.
+
+    Only block orders (``BB``, ``LB``) are considered. Groups with a single
+    member are dropped because they impose no restriction.
+
+    Args:
+        orders:
+            Order book.
+
+    Returns:
+        Mapping ``group_id -> [bid_id, ...]`` for groups with at least two
+        members.
+    """
     groups: dict[object, list[str]] = defaultdict(list)
 
     for order in orders:
@@ -446,7 +674,31 @@ def load_ntc_connections(
     ntc_connections: str | Path | pd.DataFrame | None,
     snapshots: pd.Index,
 ) -> dict:
-    """Load and validate time-dependent NTC connection data in MW."""
+    """
+    Load and validate time-dependent NTC connection data in MW.
+
+    Required columns are ``line_id``, ``from_zone``, ``to_zone``,
+    ``timestamp``, ``capacity_up`` and ``capacity_down``. Every line must
+    have fixed end zones and one non-negative capacity pair for every
+    snapshot. A positive flow runs from ``from_zone`` to ``to_zone``.
+
+    Args:
+        ntc_connections:
+            DataFrame, CSV path or None.
+        snapshots:
+            Start timestamps of all market products.
+
+    Returns:
+        Dictionary with the keys ``line_ids``, ``zone_ids``, ``from_zone``
+        and ``to_zone`` (indexed by line), and ``capacity_up`` and
+        ``capacity_down`` (indexed by ``(timestamp, line_id)``). All entries
+        are empty if ``ntc_connections`` is None.
+
+    Raises:
+        TypeError: If the input type is not supported.
+        ValueError: If columns are missing, rows are duplicated or
+            incomplete, or capacities are null or negative.
+    """
     empty_result = {
         "line_ids": [],
         "zone_ids": [],
@@ -562,7 +814,28 @@ def _get_order_net_position_expression(
     zone: str,
     timestamp,
 ):
-    """Build accepted supply-minus-demand volume for one zone/time in MW."""
+    """
+    Build the accepted supply-minus-demand expression of one zone and MTU.
+
+    Simple orders contribute ``volume * xs``, block orders
+    ``volume[t] * xb`` and storage orders ``discharge - charge``.
+    Supply is positive, demand negative; all quantities are in MW.
+
+    Args:
+        model:
+            Master model with the variables ``xs``, ``xb``, ``charge`` and
+            ``discharge``.
+        orders:
+            Order book.
+        zone:
+            Bidding zone.
+        timestamp:
+            Start timestamp of the MTU.
+
+    Returns:
+        Pyomo expression for the zonal net position in MW (positive = net
+        export).
+    """
     expression = 0.0
 
     for order in orders:
@@ -604,7 +877,46 @@ def market_clearing_opt_constraints(
     fbmc_params: dict | None = None,
     ntc_params: dict | None = None,
 ):
-    """Add market, NTC, FBMC, hybrid-balance, and block constraints."""
+    """
+    Add all sets, variables and constraints of the master problem.
+
+    Variables:
+    - ``xs``: acceptance of simple bids in [0, 1];
+    - ``x``: binary activation of block bids;
+    - ``xb``: acceptance ratio of block bids in [0, 1];
+    - ``net_position[t, zone]``: net position in MW;
+    - ``charge``, ``discharge`` (MW) and ``soc`` (MWh) of storage orders;
+    - ``net_export_fb[t, zone]`` (FBMC) and ``ntc_flow[t, line]`` (NTC).
+
+    Constraints:
+    - minimum acceptance ratio: ``mar * x <= xb <= x``;
+    - linked blocks: ``xb[child] <= xb[parent]`` (if enabled);
+    - exclusive groups: sum of ``xb`` per group at most one (if enabled);
+    - net-position definition from accepted orders;
+    - NTC capacities and FB domain (PTDF * net export <= RAM), with FB
+      balance summing to zero;
+    - zonal balance: net position equals FB net export plus NTC exports
+      minus NTC imports;
+    - storage operation (see ``_add_storage_constraints``).
+
+    Args:
+        model:
+            Empty or partially filled Pyomo model. Modified in place.
+        orders:
+            Order book.
+        market_products:
+            15-minute market products.
+        with_linked_bids:
+            Add parent-child constraints.
+        with_exclusive_groups:
+            Add exclusive-group constraints.
+        market_zone_ids:
+            All market zones.
+        fbmc_params:
+            Output of ``to_clearing_input`` or None.
+        ntc_params:
+            Output of ``load_ntc_connections`` or None.
+    """
     snapshots = [product[0] for product in market_products]
     fbmc_params = fbmc_params or {}
     ntc_params = ntc_params or {}
@@ -734,6 +1046,7 @@ def market_clearing_opt_constraints(
             )
 
     def net_position_rule(model, zone, timestamp):
+        """Pyomo rule: net position equals the accepted order volumes."""
         return model.net_position[timestamp, zone] == (
             _get_order_net_position_expression(
                 model=model,
@@ -766,6 +1079,7 @@ def market_clearing_opt_constraints(
     if fbmc_zone_ids:
 
         def fb_balance_rule(model, timestamp):
+            """Pyomo rule: FB net exports of all FB zones sum to zero."""
             return sum(
                 model.net_export_fb[timestamp, zone]
                 for zone in model.fbmc_zones
@@ -786,6 +1100,7 @@ def market_clearing_opt_constraints(
                 )
 
     def zonal_balance_rule(model, zone, timestamp):
+        """Pyomo rule: net position equals FB net export plus net NTC export."""
         ntc_export = sum(
             model.ntc_flow[timestamp, line_id]
             for line_id in model.ntc_lines
@@ -816,10 +1131,22 @@ def _build_welfare_expression(
     orders: Orderbook,
 ):
     """
-    Build welfare in EUR.
+    Build the welfare expression in EUR.
 
-    Prices are EUR/MWh and accepted volumes are MW. The fixed 15-minute MTU
-    duration converts MW to MWh using MTU_DURATION_HOURS.
+    Prices are in EUR/MWh and accepted volumes in MW; the 0.25 h MTU
+    duration converts them to energy. Supply is positive and demand negative,
+    so ``-price * volume * 0.25 * acceptance`` is the supply cost (negative)
+    or the demand value (positive). Storage orders contribute their cycling
+    cost on discharged energy and the terminal value of the last SOC.
+
+    Args:
+        model:
+            Master model.
+        orders:
+            Order book.
+
+    Returns:
+        Pyomo expression for the welfare in EUR.
     """
     welfare = 0.0
 
@@ -862,7 +1189,17 @@ def market_clearing_opt_objective(
     model: pyo.ConcreteModel,
     orders: Orderbook,
 ):
-    """Maximise welfare with positive supply and negative demand volumes."""
+    """
+    Add the welfare expression and the maximisation objective to the model.
+
+    Creates ``model.welfare`` (Expression) and ``model.objective``.
+
+    Args:
+        model:
+            Master model. Modified in place.
+        orders:
+            Order book.
+    """
     model.welfare = pyo.Expression(
         expr=_build_welfare_expression(model, orders)
     )
@@ -883,7 +1220,35 @@ def build_market_clearing_model(
     func_constraints=market_clearing_opt_constraints,
     func_objective=market_clearing_opt_objective,
 ):
-    """Build the welfare-maximising master model."""
+    """
+    Build the welfare-maximising master model without solving it.
+
+    Adds an empty ``price_feasibility_cuts`` constraint list that the local
+    price-conflict cuts are appended to later.
+
+    Args:
+        orders:
+            Order book.
+        market_products:
+            15-minute market products.
+        with_linked_bids:
+            Add parent-child constraints.
+        with_exclusive_groups:
+            Add exclusive-group constraints.
+        market_zone_ids:
+            All market zones.
+        fbmc_params:
+            FBMC clearing input or None.
+        ntc_params:
+            NTC clearing input or None.
+        func_constraints:
+            Function that adds sets, variables and constraints.
+        func_objective:
+            Function that adds the objective.
+
+    Returns:
+        Pyomo ``ConcreteModel``.
+    """
     model = pyo.ConcreteModel()
 
     func_constraints(
@@ -902,7 +1267,7 @@ def build_market_clearing_model(
     return model
 
 
-def market_clearing_opt(
+def market_clearing_opt(   # TODO check if this function is still used somewhere or just a legacy artefact
     orders: Orderbook,
     market_products: list[MarketProduct],
     with_linked_bids: bool,
@@ -915,7 +1280,29 @@ def market_clearing_opt(
     func_constraints=market_clearing_opt_constraints,
     func_objective=market_clearing_opt_objective,
 ):
-    """Build and solve one welfare-master optimisation model."""
+    """
+    Build and solve one master model without price-feasibility handling.
+
+    Convenience wrapper around ``build_market_clearing_model``. The
+    production path in ``ComplexClearingRole.clear`` uses
+    ``solve_master_with_price_cuts`` instead.
+
+    Args:
+        orders, market_products, with_linked_bids, with_exclusive_groups,
+        market_zone_ids, fbmc_params, ntc_params, func_constraints,
+        func_objective:
+            See ``build_market_clearing_model``.
+        solver:
+            Pyomo solver instance (required).
+        solver_options:
+            Solver options.
+
+    Returns:
+        Tuple ``(model, results)`` of the solved model and the solver results.
+
+    Raises:
+        ValueError: If no solver is given.
+    """
     if solver is None:
         raise ValueError("A Pyomo solver instance must be provided.")
 
@@ -936,11 +1323,22 @@ def market_clearing_opt(
 
 
 def _result_is_infeasible(results) -> bool:
+    """
+    Return True if the solver reports an infeasible or unbounded problem.
+
+    The check is a substring test on the lower-case termination condition.
+    """
     termination = str(results.solver.termination_condition).lower()
     return "infeasible" in termination or "unbounded" in termination
 
 
 def _result_has_solution(results) -> bool:
+    """
+    Return True if the termination condition contains no failure keyword.
+
+    Failure keywords are ``infeasible``, ``unbounded``, ``invalid`` and
+    ``error``. Time-limit or gap terminations therefore count as solutions.   # TODO add time-limit or gap terminations to failures or raise warning?
+    """
     termination = str(results.solver.termination_condition).lower()
 
     return not any(
@@ -960,6 +1358,26 @@ def _solve_checked(
     solver_options: dict,
     context: str,
 ):
+    """
+    Solve a model and raise if no feasible solution is found.
+
+    Args:
+        solver:
+            Pyomo solver instance.
+        model:
+            Model to solve.
+        solver_options:
+            Solver options.
+        context:
+            Label used in error messages.
+
+    Returns:
+        Solver results.
+
+    Raises:
+        Exception: If the solver call fails or the termination condition
+            indicates no solution.
+    """
     try:
         results = solver.solve(model, options=solver_options)
     except Exception as exc:
@@ -975,7 +1393,24 @@ def _solve_checked(
 
 
 def _collect_master_solution(model: pyo.ConcreteModel) -> dict:
-    """Extract the primal solution required by pricing and tie-breaking."""
+    """
+    Extract the primal master solution needed by pricing and tie-breaking.
+
+    Args:
+        model:
+            Solved master model.
+
+    Returns:
+        Dictionary with:
+        - ``selected_x``: block activation (0 or 1) per block;
+        - ``simple_acceptance`` and ``block_acceptance``: values clipped to
+          [0, 1];
+        - ``storage_dispatch``: ``charge`` and ``discharge`` (MW) and
+          ``soc`` (MWh) per storage order and timestamp;
+        - ``ntc_flow``: flows (MW) per ``(timestamp, line)``;
+        - ``fb_net_export``: FB net exports (MW) per ``(timestamp, zone)``.
+        Entries that do not exist in the model are empty dictionaries.
+    """
     selected_x = {
         bid_id: int(pyo.value(model.x[bid_id]) >= 0.5)
         for bid_id in model.bBids
@@ -1055,8 +1490,23 @@ def _add_storage_price_optimality_conditions(
     Add LP dual feasibility and strong-duality conditions for Storage Orders.
 
     The cleared storage dispatch is fixed through ``master_solution``.
-    These constraints require that the selected zonal prices make this
-    dispatch profit-maximising over all feasible continuous storage profiles.
+    The added constraints require the selected zonal prices to make this
+    dispatch profit-maximising among all feasible continuous storage
+    schedules:
+
+    - dual variables for the charge, discharge and SOC bounds (non-negative)
+      and for the SOC balance (free);
+    - stationarity with respect to ``charge``, ``discharge`` and ``soc``;
+    - strong duality: the cleared surplus equals the dual objective within
+      ``EPS``.
+
+    Args:
+        model:
+            Price model with ``model.price``. Modified in place.
+        orders:
+            Order book.
+        master_solution:
+            Output of ``_collect_master_solution``.
     """
     storage_orders = _storage_orders(orders)
 
@@ -1228,7 +1678,8 @@ def build_price_feasibility_model(
     - accepted block surplus constraints;
     - linked-family block-surplus constraints;
     - NTC flow/price complementarity conditions;
-    - FBMC PTDF congestion-price conditions.
+    - FBMC PTDF congestion-price conditions;
+    - storage price-optimality conditions.
 
     Block surplus is represented in EUR:
 
@@ -1239,14 +1690,32 @@ def build_price_feasibility_model(
         price[t, z]
         =
         fb_reference_price[t]
-        - sum(
-            PTDF[t, cnec, z] * fb_cnec_shadow[t, cnec]
-            for cnec
-        )
+        - sum(PTDF[t, cnec, z] * fb_cnec_shadow[t, cnec] for cnec)
 
     A CNEC shadow price is forced to zero when the corresponding fixed
     master FB flow is strictly below its RAM. This enforces price
     convergence in an uncongested FB domain.
+
+    Block-related constraints are kept in separate lists and mapped to the
+    responsible block IDs, so that conflicts can be attributed to blocks.
+
+    Args:
+        orders:
+            Order book.
+        market_products:
+            15-minute market products.
+        market_zone_ids:
+            All market zones.
+        fbmc_params, ntc_params:
+            Clearing inputs for FBMC and NTC (None if not used).
+        master_solution:
+            Output of ``_collect_master_solution``.
+        price_floor, price_cap:
+            Price bounds in EUR/MWh.
+
+    Returns:
+        Pyomo model with the price variables ``price[t, zone]`` and a
+        zero objective (pure feasibility problem).
     """
     fbmc_params = fbmc_params or {}
     ntc_params = ntc_params or {}
@@ -1511,7 +1980,15 @@ def build_price_feasibility_model(
 def _price_conflict_constraint_mapping(
     price_model: pyo.ConcreteModel,
 ) -> dict:
-    """Map each block-related price constraint to accepted block IDs."""
+    """
+    Map each block-related price constraint to its accepted block IDs.
+
+    Single-block constraints map to one ID, linked-family constraints to all
+    members of the family.
+
+    Returns:
+        Dictionary ``constraint -> frozenset(bid_id)``.
+    """
     mapping = {
         constraint: frozenset([bid_id])
         for constraint, bid_id in (
@@ -1527,7 +2004,12 @@ def _solve_price_model(
     model: pyo.ConcreteModel,
     solver_options: dict,
 ):
-    """Solve one price model without interpreting its termination status."""
+    """
+    Solve a price model and return the raw results.
+
+    Unlike ``_solve_checked``, the termination status is not interpreted, so
+    the caller can distinguish infeasible from feasible models.
+    """
     return solver.solve(model, options=solver_options)
 
 
@@ -1540,7 +2022,15 @@ def _diagnostic_prices_without_block_surplus(
     Solve the relaxed diagnostic pricing LP.
 
     Only block and linked-family surplus constraints are deactivated. Simple
-    bids, NTC, FBMC, storage optimality, and price bounds remain active.
+    bids, NTC, FBMC, storage optimality and price bounds remain active. The
+    constraints are reactivated before returning.
+
+    Returns:
+        Dictionary ``(timestamp, zone) -> price`` in EUR/MWh.
+
+    Raises:
+        RuntimeError: If the relaxed LP is still infeasible, i.e. the
+            infeasibility cannot be attributed to blocks.
     """
     conflict_mapping = _price_conflict_constraint_mapping(price_model)
     constraints = list(conflict_mapping)
@@ -1580,10 +2070,16 @@ def _try_gurobi_iis_conflict(
     price_model: pyo.ConcreteModel,
 ) -> set[str] | None:
     """
-    Try native Gurobi computeIIS through Pyomo's symbolic LP integration.
+    Try to identify the conflicting blocks with Gurobi's computeIIS.
 
-    Returning None means IIS extraction is unavailable and the caller should
-    use deletion-based conflict reduction.
+    The model is written to a temporary LP file with symbolic labels, read by
+    gurobipy and the irreducible infeasible subsystem is mapped back to block
+    IDs.
+
+    Returns:
+        Set of block IDs in the IIS (empty if none of its constraints maps to
+        a block), or None if gurobipy or the IIS extraction is unavailable.
+        The caller then uses the deletion-based reduction.
     """
     try:
         import gurobipy as gp
@@ -1668,10 +2164,15 @@ def _deletion_based_price_conflict(
     solver_options: dict,
 ) -> set[str]:
     """
-    Reduce block-related constraints to a small infeasible conflict.
+    Reduce the block-related constraints to a small infeasible conflict.
 
-    A candidate constraint is permanently removed from the temporary working
-    conflict whenever the remaining constraints are still infeasible.
+    Each candidate constraint is deactivated in turn. If the model stays
+    infeasible, the constraint is not part of the conflict and remains
+    removed; otherwise it is reactivated. The remaining constraints form the
+    conflict. All constraints are reactivated before returning.
+
+    Returns:
+        Set of block IDs belonging to the remaining constraints.
     """
     conflict_mapping = _price_conflict_constraint_mapping(price_model)
     candidates = list(conflict_mapping)
@@ -1719,10 +2220,23 @@ def _reference_block_surplus_per_mwh(
     candidate_bid_ids: set[str],
 ) -> dict[str, float]:
     """
-    Calculate accepted-block reference surplus per MWh.
+    Calculate the surplus per accepted MWh of candidate blocks.
 
-    Signed block volumes are used in the surplus numerator and absolute
-    volumes in the accepted-energy denominator.
+    Signed volumes enter the surplus (numerator), absolute volumes the
+    accepted energy (denominator). Prices come from the diagnostic LP.
+
+    Args:
+        orders:
+            Order book.
+        master_solution:
+            Output of ``_collect_master_solution``.
+        diagnostic_prices:
+            Prices in EUR/MWh from the relaxed pricing LP.
+        candidate_bid_ids:
+            Blocks to evaluate.
+
+    Returns:
+        Dictionary ``bid_id -> surplus per MWh`` in EUR/MWh.
     """
     block_orders = {
         order["bid_id"]: order
@@ -1776,9 +2290,25 @@ def _build_local_price_conflict(
     """
     Find and delta-filter one local accepted-block pricing conflict.
 
-    This is a simplified EUPHEMIA-like heuristic based on local cuts and the
-    deeply-in-the-money delta protection described in Sections 7.4-7.5 and
-    Annex B of the public EUPHEMIA description.
+    Steps: (1) solve the relaxed diagnostic LP, (2) extract the conflict via
+    Gurobi IIS or deletion, (3) keep only active accepted blocks, (4) remove
+    blocks whose diagnostic surplus exceeds ``delta`` (deeply in-the-money
+    protection). If this empties the set, the unfiltered conflict is used.
+
+    This is a simplified EUPHEMIA-like heuristic (Sections 7.4-7.5 and
+    Annex B of the public description).
+
+    Args:
+        price_cut_delta_eur_per_mwh:
+            Delta threshold in EUR/MWh.
+        Other arguments:
+            See the called helpers.
+
+    Returns:
+        Sorted list of block IDs for the cut.
+
+    Raises:
+        RuntimeError: If no accepted block can be identified.
     """
     diagnostic_prices = _diagnostic_prices_without_block_surplus(
         price_model=price_model,
@@ -1868,15 +2398,39 @@ def solve_master_with_price_cuts(
     price_cap: float,
     solver: OptSolver,
     solver_options: dict,
-    price_cut_delta_eur_per_mwh: float = 25.0, #TODO decide on good default
+    price_cut_delta_eur_per_mwh: float = 25.0, 
     timing_enabled: bool = False,
 ):
     """
     Find a welfare-optimal and price-feasible block selection.
 
-    Price infeasibilities are handled with simplified EUPHEMIA-like local
-    cuts. Only accepted blocks identified by an IIS or reduced conflict are
-    included; rejected and unrelated bids are never included.
+    Loop: solve the master, build the price-feasibility model for its
+    solution and solve it. If the prices are infeasible, derive a local
+    conflict cut ``sum(1 - x[bid]) >= 1`` over the conflicting accepted
+    blocks, add it to ``master_model.price_feasibility_cuts`` and repeat.
+    Rejected and unrelated bids never enter a cut. The procedure is a
+    heuristic and does not guarantee global optimality over the price-feasible
+    solution space.
+
+    Args:
+        master_model:
+            Model from ``build_market_clearing_model``. Modified in place.
+        price_cut_delta_eur_per_mwh:
+            Deep-in-the-money threshold in EUR/MWh (non-negative).
+        timing_enabled:
+            Log the duration of each solve.
+        Other arguments:
+            See ``build_price_feasibility_model``.
+
+    Returns:
+        Tuple ``(master_model, master_solution)`` of the last, price-feasible
+        master model and its solution.
+
+    Raises:
+        ValueError: If the delta is negative.
+        Exception: If the master is infeasible (also after cuts) or a solve
+            fails.
+        RuntimeError: If a conflict cannot be attributed to blocks.
     """
     cuts_added = 0
     iteration = 0
@@ -2018,10 +2572,17 @@ def _get_directly_fixed_prices(
     master_solution: dict,
 ) -> dict[tuple, float]:
     """
-    Return price values directly fixed by partially accepted simple orders.
+    Return prices that are fixed by partially accepted simple orders.
 
-    A partially accepted simple bid is at-the-money and therefore fixes the
-    market-clearing price of its zone and timestamp to its bid price.
+    A partially accepted simple bid is at-the-money and fixes the price of
+    its zone and MTU to its bid price.
+
+    Returns:
+        Dictionary ``(timestamp, zone) -> price`` in EUR/MWh.
+
+    Raises:
+        ValueError: If two partially accepted bids of the same zone and MTU
+            have different prices.
     """
     fixed_prices = {}
 
@@ -2071,10 +2632,15 @@ def find_price_bounds(
     solver_options: dict,
 ):
     """
-    Find exact feasible lower and upper prices.
+    Find the exact feasible lower and upper price of every zone and MTU.
 
-    Prices fixed by a partially accepted simple bid do not require LP solves.
-    All remaining prices are calculated using one reusable price model.
+    Prices fixed by a partially accepted simple bid get identical bounds
+    without an LP solve. For all other prices, one reusable price model is
+    minimised and maximised in turn, retaining all joint pricing constraints.
+
+    Returns:
+        Tuple ``(lower_price, upper_price)`` of dictionaries
+        ``(timestamp, zone) -> price`` in EUR/MWh.
     """
     lower_price = {}
     upper_price = {}
@@ -2176,7 +2742,17 @@ def select_midpoint_prices(
     solver: OptSolver,
     solver_options: dict,
 ):
-    """Select deterministic feasible prices nearest to interval midpoints."""
+    """
+    Select the jointly feasible price vector closest to the interval midpoints.
+
+    The midpoint of each price interval (see ``find_price_bounds``) is the
+    target. As the midpoints are not necessarily jointly feasible, a convex
+    quadratic problem minimises the squared deviation. If the solver cannot
+    handle it, an LP with absolute deviations is solved instead.
+
+    Returns:
+        Nested dictionary ``zone -> timestamp -> price`` in EUR/MWh.
+    """
     lower_price, upper_price = find_price_bounds(
         orders=orders,
         market_products=market_products,
@@ -2288,7 +2864,19 @@ def _replace_objective(
     expression,
     sense,
 ):
-    """Deactivate active objectives and add one replacement objective."""
+    """
+    Deactivate all active objectives and add a replacement objective.
+
+    Args:
+        model:
+            Model. Modified in place.
+        name:
+            Attribute name of the new objective.
+        expression:
+            Objective expression.
+        sense:
+            ``pyo.minimize`` or ``pyo.maximize``.
+    """
     for objective in model.component_objects(pyo.Objective, active=True):
         objective.deactivate()
 
@@ -2316,16 +2904,36 @@ def solve_volume_flow_tiebreak(
     solver_options: dict,
 ):
     """
-    Resolve remaining simple-bid volume indeterminacy deterministically.
+    Resolve the remaining simple-bid volume indeterminacy deterministically.
 
-    Block statuses, block ratios, NTC flows, and FB net exports are fixed
-    to the values used by price feasibility. This is necessary because price
-    conditions are valid only for the fixed network state used by the price
-    subproblem.
+    Block activations and ratios, storage dispatch, NTC flows and FB net
+    exports are fixed to the values used by price feasibility, because the
+    price conditions are only valid for that network state. Simple bids that
+    are in-the-money or out-of-the-money at the final prices are fixed to
+    full or zero acceptance. Then three stages follow:
 
-    Therefore, the previous NTC minimum-norm flow stage is deliberately not
-    run after prices have been selected: changing an NTC flow could change
-    whether a capacity is binding and invalidate the selected prices.
+    1. re-maximise welfare and check it against ``master_welfare``;
+    2. minimise the rejected volume of price-taking simple bids (at the price
+       floor for supply, at the price cap for demand);
+    3. maximise the accepted volume of at-the-money simple bids.
+
+    A separate NTC minimum-norm flow stage is deliberately omitted, as
+    changing a flow could invalidate the selected prices.
+
+    Args:
+        master_welfare:
+            Welfare of the price-feasible master solution in EUR.
+        market_clearing_prices:
+            Final prices, ``zone -> timestamp -> EUR/MWh``.
+        Other arguments:
+            See ``build_price_feasibility_model``.
+
+    Returns:
+        Solved Pyomo model of the last stage, used by ``extract_results``.
+
+    Raises:
+        Exception: If the price-consistent welfare falls below the master
+            welfare by more than the tolerance.
     """
     model = build_market_clearing_model(
         orders=orders,
@@ -2506,11 +3114,29 @@ def build_maxbex_model(
     ntc_params: dict | None,
 ) -> pyo.ConcreteModel:
     """
-    Build one MaxBex LP for one MTU and one directed zone pair.
+    Build one MaxBEX LP for one MTU and one directed zone pair.
 
-    source_zone -> sink_zone means:
+    ``source_zone -> sink_zone`` means:
+
         NP[source_zone] = +q
         NP[sink_zone]   = -q
+        NP[other zones] = 0
+
+    and ``q`` is maximised subject to the same NTC capacities, FB domain and
+    zonal balances as in the market clearing.
+
+    Args:
+        timestamp:
+            Start timestamp of the MTU.
+        source_zone, sink_zone:
+            Exporting and importing zone.
+        market_zone_ids:
+            All market zones.
+        fbmc_params, ntc_params:
+            Clearing inputs for FBMC and NTC (None if not used).
+
+    Returns:
+        Pyomo model whose ``maxbex`` variable (MW) is maximised.
     """
     fbmc_params = fbmc_params or {}
     ntc_params = ntc_params or {}
@@ -2637,7 +3263,15 @@ def calculate_maxbex(
     solver: OptSolver,
     solver_options: dict,
 ) -> list[dict]:
-    """Calculate directed MaxBex values in MW for all MTUs and zone pairs."""
+    """
+    Calculate directed MaxBEX values in MW for all MTUs and zone pairs.
+
+    Solves one LP per MTU and ordered zone pair (see ``build_maxbex_model``).
+
+    Returns:
+        List of dictionaries with the keys ``product_start``, ``from_zone``,
+        ``to_zone`` and ``maxbex_mw``.
+    """
     results = []
 
     for timestamp in snapshots:
@@ -2677,9 +3311,37 @@ def calculate_maxbex(
     return results
 
 class ComplexClearingRole(MarketRole):
-    """EUPHEMIA-like market clearing with NTC, FBMC, or hybrid coupling."""
+    """
+    EUPHEMIA-like market clearing with NTC, FBMC, or hybrid coupling.
+
+    ``clear`` runs the full chain: optional FBMC pre-computation and MaxBEX,
+    master problem with price-feasibility cuts, midpoint price selection,
+    volume tie-break and result extraction.
+
+    Settings are read from ``marketconfig.param_dict``:
+    ``solver_name``, ``log_performance``, ``log_flows``, ``pricing_mechanism``,
+    ``price_cut_delta_eur_per_mwh``, ``zones_identifier``, ``network``,
+    ``flowbased_region``, ``ntc_connections``, ``fbmc_solver_name``,
+    ``fbmc_kwargs``, ``calculate_maxbex``, ``price_floor`` and ``price_cap``.
+    """
 
     def __init__(self, marketconfig: MarketConfig):
+        """
+        Set up solver, options and the zone mapping of the network.
+
+        Reads the ``param_dict`` settings listed in the class docstring,
+        derives the market zones and the bus-to-zone mapping from the
+        network, and validates the FB region.
+
+        Args:
+            marketconfig:
+                Market configuration.
+
+        Raises:
+            ValueError: If the delta is negative, the zone column is missing
+                in the network, the FB region is set without a network or
+                contains unknown zones.
+        """
         super().__init__(marketconfig)
 
         self.solver_name = get_supported_solver_pyomo(
@@ -2786,10 +3448,16 @@ class ComplexClearingRole(MarketRole):
         market_products: list[MarketProduct],
     ) -> pd.Index:
         """
-        Validate fixed 15-minute products and required network snapshots.
+        Validate the 15-minute products and their coverage by the network.
 
-        If a PyPSA network is configured, every market-product timestamp must
-        exist in ``network.snapshots``.
+        If a PyPSA network is configured, every product start must exist in
+        ``network.snapshots``.
+
+        Returns:
+            Index of the product start timestamps.
+
+        Raises:
+            ValueError: If a product is invalid or a snapshot is missing.
         """
         snapshots = _validate_15_minute_market_products(market_products)
 
@@ -2811,7 +3479,15 @@ class ComplexClearingRole(MarketRole):
         orderbook: Orderbook,
         ntc_params: dict,
     ) -> list[str]:
-        """Determine all market zones used by the clearing."""
+        """
+        Determine all market zones used by the clearing.
+
+        Union of the network zones, the NTC zones and the zones of all
+        orders, in this order. Falls back to ``["node0"]`` if empty.
+
+        Returns:
+            List of zone labels.
+        """
         zones = list(self.market_zone_ids)
 
         for zone in ntc_params["zone_ids"]:
@@ -2834,7 +3510,30 @@ class ComplexClearingRole(MarketRole):
         orderbook: Orderbook,
         agent_addr: AgentAddress,
     ) -> None:
-        """Validate order types, volumes, exclusive groups, and zones."""
+        """
+        Validate order types, volumes, exclusive groups and zones in place.
+
+        - Missing bid types become ``SB``; unknown types are replaced by
+          ``SB`` with a warning.
+        - Storage Orders are validated separately, since the base validator
+          cannot handle their timestamp-mapping fields. All other orders are
+          passed to ``MarketRole.validate_orderbook``.
+        - Block volumes above ``maximum_bid_volume`` are clipped.
+        - Simple orders lose their exclusive group; storage orders must have
+          neither group nor parent.
+        - ``node`` is resolved to a zone label (zone labels take priority
+          over bus IDs); missing nodes get the first zone.
+
+        Args:
+            orderbook:
+                Orders to validate. Modified in place.
+            agent_addr:
+                Address of the submitting agent.
+
+        Raises:
+            ValueError: If a storage order is invalid or an order refers to
+                an unknown zone or bus.
+        """
         market_id = self.marketconfig.market_id
         max_volume = self.marketconfig.maximum_bid_volume
 
@@ -2950,7 +3649,31 @@ class ComplexClearingRole(MarketRole):
         orderbook: Orderbook,
         market_products,
     ) -> tuple[Orderbook, Orderbook, list[dict], dict]:
-        """Clear the market through master, price, and tie-break stages."""
+        """
+        Clear the market through master, price and tie-break stages.
+
+        Steps: validate products and storage orders, pre-compute FBMC
+        parameters (if an FB region is set), load NTC data, determine zones,
+        calculate MaxBEX (if enabled), solve the master with price cuts,
+        select midpoint prices, run the volume tie-break and extract the
+        results. Linked orders with unknown parents are converted to
+        independent orders.
+
+        Args:
+            orderbook:
+                Validated orders (modified in place: accepted fields and
+                sorting).
+            market_products:
+                15-minute products as ``(start, end, only_hours)``.
+
+        Returns:
+            Tuple ``(accepted_orders, rejected_orders, meta, flows)``:
+            order lists with accepted volumes in MW, per-zone and MTU market
+            results, and the flow dictionary (``ntc_flows``,
+            ``fb_net_exports``, ``net_positions``, ``cnec_diagnostics`` if
+            ``log_flows`` is set, always ``maxbex``). Line and CNEC records
+            are stored in ``self.line_results``.
+        """
         if len(orderbook) == 0:
             return [], [], [], {}
 
@@ -3195,10 +3918,46 @@ def extract_results(
     fbmc_parameters: dict | None = None,
 ):
     """
-    Extract accepted/rejected orders, prices, energy, and optional flow results.
+    Extract accepted and rejected orders, market results and flow diagnostics.
 
-    Reported energy is in MWh and equals accepted MW volume multiplied by the
-    fixed 0.25-hour MTU duration.
+    Accepted volumes of simple and block orders are acceptance times
+    submitted volume (MW). Storage orders are always accepted; they receive
+    ``charge`` and ``discharge`` (MW), ``soc`` (MWh), cycling cost, terminal
+    value and surplus (EUR), and an accepted net volume of
+    ``discharge - charge``. The accepted price is the zonal MCP
+    (``pay_as_clear``) or the bid price (``pay_as_bid``).
+
+    Per zone and MTU, ``meta`` holds supply and demand volume (MW, demand
+    positive), the matched volume, the corresponding energies (MWh) and the
+    price. If ``log_flows`` is set, NTC flows, FB net exports, net positions
+    and per-CNEC diagnostics (flow, RAM, slack, binding flag, utilisation)
+    are returned.
+
+    Args:
+        model:
+            Solved final model of the volume tie-break.
+        orders:
+            Order book. Modified in place.
+        rejected_orders:
+            List that receives the rejected orders.
+        market_products:
+            15-minute products.
+        market_clearing_prices:
+            ``zone -> timestamp -> price`` in EUR/MWh.
+        pricing_mechanism:
+            ``"pay_as_clear"`` or ``"pay_as_bid"``.
+        log_flows:
+            Also return flow and CNEC diagnostics.
+        fbmc_parameters:
+            Raw output of ``precompute_fbmc_parameters`` for the CNEC
+            diagnostics.
+
+    Returns:
+        Tuple ``(accepted_orders, rejected_orders, meta, flows,
+        line_results)``.
+
+    Raises:
+        ValueError: If the pricing mechanism is invalid.
     """
     if pricing_mechanism not in ["pay_as_clear", "pay_as_bid"]:
         raise ValueError(f"Invalid pricing mechanism '{pricing_mechanism}'.")
