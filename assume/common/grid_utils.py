@@ -148,8 +148,6 @@ def add_redispatch_storages(
         "StorageUnit",
         name=storages.index,
         bus=storages["node"],  # bus to which the storage is connected to
-        # technology as carrier, e.g. to decide later which storages may take part
-        carrier=storages.get("technology", "storage"),
         p_nom=p_nom,
         # closed until a bid opens it in the redispatch clearing
         p_max_pu=0.0,
