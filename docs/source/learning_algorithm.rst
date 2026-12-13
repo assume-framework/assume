@@ -39,7 +39,7 @@ The following table shows the options that can be adjusted and gives a short exp
   min_bid_price                     The minimum bid price which limits the action of the actor to this price. Used to constrain the actor's output to a price range. Note: Best practice is to set this parameter as unconstraining as possible. Default is -100.0.
   max_bid_price                     The maximum bid price which limits the action of the actor to this price. Used to constrain the actor's output to a price range. Note: Align this with realistic market constraints. Default is 100.0.
   device                            The device to use for PyTorch computations. Options include "cpu", "cuda", or specific CUDA devices like "cuda:0". Default is "cpu".
-  exploration_noise_std             The standard deviation of Gaussian noise added to actions during exploration in the environment. Higher values encourage more exploration. Default is 0.2.
+  exploration_noise_std             The standard deviation of the Gaussian noise used as the action during the first episodes_collecting_initial_experience episodes, before the actor is used. Afterwards the exploration noise is noise_sigma, noise_scale and noise_dt. Default is 0.2.
   training_episodes                 The number of training episodes, where one episode is the entire simulation horizon specified in the general config. Default is 100.
   validation_episodes_interval      The interval (in episodes) at which validation episodes are run to evaluate the current policy's performance without training updates. Default is 5.
   train_freq                        Defines the frequency in time steps at which the actor and critic networks are updated. Accepts time strings like "24h" or "1d". Default is "24h".
@@ -84,6 +84,93 @@ The following table shows the options that can be adjusted and gives a short exp
   n_epochs               Number of optimization epochs performed over each rollout batch. Default is 10.
  ====================== ==========================================================================================================
 Note: We advise to not use the setting of a seed in the general config (``seed=null``) when using learning, as it will decrease performance, see https://docs.pytorch.org/docs/stable/notes/randomness.html. Completely reproducible results are not guaranteed across different PyTorch versions, hardware, or CUDA configurations.
+
+.. note::
+   Except for ``episodes_collecting_initial_experience`` (set to at least 1) and ``gradient_steps`` (must be positive),
+   the learning config is currently not validated. Check your values against the ranges given above, as unusual values
+   do not raise an error but can make the training fail silently.
+
+.. _combining_learning_strategies:
+
+Combining learning strategies
+-----------------------------
+
+All units with a learning strategy are trained together by one learning role, using one algorithm, one replay buffer
+and a per agent centralized critic, which gets the observations and actions of all agents as input (see :ref:`learning_implementation`).
+Because of this shared structure, the current implementation requires that **all learning strategies in a simulation
+have the same dimensions**:
+
+- ``foresight``: the number of future time steps of the time series in the observation,
+- ``act_dim``: the number of actions of the actor,
+- ``unique_obs_dim``: the number of observations that are specific to the unit and placed at the end of the observation,
+- ``num_timeseries_obs_dim``: the number of time series in the observation (e.g. residual load and price forecast),
+- ``obs_dim``: the total size of the observation, which is ``num_timeseries_obs_dim * foresight + unique_obs_dim``.
+
+If they differ, the simulation stops with a ``ValueError`` when the scenario is loaded, before the actor and critic networks are created. The error lists the dimensions
+of all learning strategies. This is not a fundamental limitation of multi-agent learning, but of the current implementation,
+which stores the observations and actions of all agents in shared tensors.
+
+The default dimensions of the built-in learning strategies are:
+
+.. list-table::
+   :header-rows: 1
+
+   * - bidding strategy
+     - class
+     - foresight
+     - act_dim
+     - unique_obs_dim
+     - obs_dim
+   * - ``powerplant_energy_learning``
+     - :class:`~assume.strategies.learning_strategies.EnergyLearningStrategy`
+     - 12
+     - 2
+     - 2
+     - 38
+   * - ``powerplant_energy_learning_single_bid``
+     - :class:`~assume.strategies.learning_strategies.EnergyLearningSingleBidStrategy`
+     - 24
+     - 1
+     - 2
+     - 74
+   * - ``storage_energy_learning``
+     - :class:`~assume.strategies.learning_strategies.StorageEnergyLearningStrategy`
+     - 24
+     - 1
+     - 3
+     - 75
+   * - ``renewable_energy_learning_single_bid``
+     - :class:`~assume.strategies.learning_strategies.RenewableEnergyLearningSingleBidStrategy`
+     - 24
+     - 1
+     - 3
+     - 75
+   * - ``portfolio_learning``
+     - :class:`~assume.strategies.portfolio_learning_strategies.PortfolioLearningStrategy`
+     - 12
+     - 4
+     - 10
+     - 46
+
+All of them use ``num_timeseries_obs_dim = 3``. With the default settings, only ``storage_energy_learning`` and
+``renewable_energy_learning_single_bid`` can be combined. The dimensions of the ``portfolio_learning`` strategy depend on
+its ``nbins`` and ``steps`` parameters (``act_dim = nbins * steps`` and ``unique_obs_dim = 2 * nbins + 2``).
+If you write your own learning strategy that should be combined with others, make sure that it has the same dimensions,
+e.g. by padding the observation.
+
+**Unit operator of learning units.**
+When the scenario is loaded, every unit that uses a learning strategy for any of its markets is assigned to the unit
+operator ``Operator-RL``, regardless of the operator given in the input data. The original operator is only reported in
+the debug log. As a consequence:
+
+- a unit operator whose units all use learning strategies is not created at all,
+- the units are no longer bid by the portfolio strategy of their original operator, also not on markets for which they do not
+  use a learning strategy,
+- combining the ``portfolio_learning`` strategy with unit-level learning strategies is currently not supported. It fails
+  only at the end of the training, when the policies are loaded for the final evaluation run.
+
+This behaviour is going to be changed, see `#900 <https://github.com/assume-framework/assume/issues/900>`_ and
+`#901 <https://github.com/assume-framework/assume/issues/901>`_.
 
 
 How to use continue learning

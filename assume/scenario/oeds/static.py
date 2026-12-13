@@ -111,9 +111,14 @@ mastr_storage = {
     "Goldisthal": 8480,
 }
 
-# start cost given in [€/MW]
+# maxPower is in % of the units capacity
+# minPower given in % of the units capacity
+# ramps in % of the units capacity per minute (%/min)
+# eta is efficiency in %
 # chi in [t CO2/MWh therm.]
-# Set technical parameter corresponding to the type (0, 2000, 2024)
+# min_down_time and min_operating_time in hours
+# start cost given in [€/MW]
+# Set technical parameter corresponding to the type: (0, 2000, 2024) follows technical improvements from older to newer plants
 technical_parameter = {
     "hard coal": {
         0: {
@@ -243,7 +248,7 @@ technical_parameter = {
             "maxPower": 100,
             "minPower": 60,
             "ramp_up": 1.0,
-            "ramp_down": 1.0,
+            "ramp_down": 2.0,
             "eta": 34,
             "chi": 0.407,
             "min_down_time": 9,
@@ -256,7 +261,7 @@ technical_parameter = {
             "maxPower": 100,
             "minPower": 50,
             "ramp_up": 2.5,
-            "ramp_down": 2.5,
+            "ramp_down": 3.5,
             "eta": 40,
             "chi": 0.407,
             "min_down_time": 7,

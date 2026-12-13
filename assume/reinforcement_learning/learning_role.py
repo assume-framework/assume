@@ -412,6 +412,18 @@ class Learning(Role):
                 "cumulative_gradient_steps", 0
             )
 
+        # Strategies are recreated each episode with the initial noise_dt, so apply the
+        # decay of the episode start instead of waiting for the first policy update.
+        # The schedule lives on the algorithm, because MAPPO has no action noise.
+        if hasattr(self.rl_algorithm, "calc_noise_from_progress"):
+            noise_decay = self.rl_algorithm.calc_noise_from_progress(
+                self.get_progress_remaining(timestamp=self.start)
+            )
+            for strategy in self.rl_strats.values():
+                action_noise = getattr(strategy, "action_noise", None)
+                if action_noise is not None:
+                    action_noise.update_noise_decay(noise_decay)
+
         # Disable initial exploration if initial experience collection is complete or not performed.
         if (
             self.episodes_done
@@ -466,6 +478,38 @@ class Learning(Role):
                     strategy.collect_initial_experience_mode = False
             else:
                 strategy.collect_initial_experience_mode = False
+
+    def get_progress_remaining(self, timestamp: float | None = None) -> float:
+        """Get the remaining learning progress from the simulation run.
+
+        Args:
+            timestamp: The timestamp to get the progress for. Defaults to the current simulation time.
+        """
+        if timestamp is None:
+            timestamp = self.context.current_timestamp
+        total_duration = self.end - self.start
+        elapsed_duration = timestamp - self.start
+
+        initial_experience_episodes = (
+            self.rl_algorithm.episodes_collecting_initial_experience
+        )
+        learning_episodes = (
+            self.learning_config.training_episodes - initial_experience_episodes
+        )
+
+        if self.episodes_done < initial_experience_episodes:
+            progress_remaining = 1
+        else:
+            progress_remaining = (
+                1
+                - (
+                    (self.episodes_done - initial_experience_episodes)
+                    / learning_episodes
+                )
+                - ((1 / learning_episodes) * (elapsed_duration / total_duration))
+            )
+
+        return progress_remaining
 
     def create_learning_algorithm(self, algorithm: RLAlgorithm):
         """Create and initialize the reinforcement learning algorithm.

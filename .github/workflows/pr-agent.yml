@@ -7,7 +7,7 @@ name: PR Agent
 # build step for the PR head to this job: PR-Agent only needs the GitHub API.
 on:
   pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review, review_requested]
+    types: [opened, reopened, synchronize, ready_for_review]
   issue_comment:
 jobs:
   pr_agent_job:
@@ -18,8 +18,11 @@ jobs:
       pull-requests: write
       contents: write
     steps:
+      # Runs the runtime image directly, pinned to the PR-Agent release 0.51.0 by tag and digest.
+      # The action wrapper at a release tag builds FROM the rolling github_action tag, so
+      # a release tag alone does not fix the runtime.
       - name: PR Agent action step
-        uses: the-pr-agent/pr-agent@v0.47.0
+        uses: docker://pragent/pr-agent:0.51.0-github_action@sha256:94c7134dc1d6addde4e3d62738d6076996e3cf0ef561fc5e15eb72d46667e2dd
         env:
           OPENAI_KEY: ${{ secrets.OPENAI_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -29,11 +32,19 @@ jobs:
           config.custom_model_max_tokens: "256000"
           config.max_model_tokens: "100000"
           config.output_run_details: "true"
-          pr_description.publish_labels: "true"
-          pr_description.publish_description_as_comment: "true"
+          config.publish_output_progress: "false"
+
+          pr_description.publish_labels: "false"
           pr_description.final_update_message: "false"
+          pr_description.enable_pr_diagram: "false"
+          pr_description.collapsible_file_list: "adaptive"
+
+          pr_reviewer.publish_output_no_suggestions: "false"
+          pr_reviewer.enable_intro_text: "false"
+          pr_reviewer.require_tests_review: "false"
+          pr_reviewer.enable_review_labels_effort: "false"
+          pr_reviewer.enable_review_labels_security: "true"
           pr_reviewer.final_update_message: "false"
-          pr_description.enable_pr_description: "false"
-          github_action_config.pr_actions: '["opened", "reopened", "synchronize", "ready_for_review", "review_requested"]'
+
+          github_action_config.pr_actions: '["opened", "reopened", "synchronize", "ready_for_review"]'
           github_action_config.auto_review: "true"
-          github_action_config.auto_improve: "true"

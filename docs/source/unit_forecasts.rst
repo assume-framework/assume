@@ -26,7 +26,7 @@ Unit Type                     Forecaster Class                          Addition
 Power Plants                  ``PowerplantForecaster``                  ``fuel_prices``
 Storage Units                 ``UnitForecaster``                        *(base only)*
 Demand Units                  ``DemandForecaster``                      ``demand``
-Exchange Units                ``ExchangeForecaster``                    ``volume_import``, ``volume_export``
+Exchange Units                ``ExchangeForecaster``                    ``volume_import``, ``volume_export``, ``price_import``, ``price_export`` (optional)
 DSM Units                     ``DsmUnitForecaster``                     ``congestion_signal``, ``renewable_utilisation_signal``, ``electricity_price``
 Steelplant Units              ``SteelplantForecaster``                  DSM attrs + ``fuel_prices``
 Cement Plant Units            ``CementForecaster``                      DSM attrs + ``fuel_prices``, ``clinker_demand``, ``normalized_load_profile``, ``electricity_price_flex``, ``thermal_storage_schedule``, ``availability_profiles``
@@ -35,6 +35,13 @@ Building Units                ``BuildingForecaster``                    DSM attr
 Hydrogen Units                ``HydrogenForecaster``                    DSM attrs + ``hydrogen_demand``, ``seasonal_storage_schedule``
 Custom Units (CSV import)     ``CustomUnitForecaster``                  *(arbitrary keyword attributes)*
 ============================= ========================================= ===========================================
+
+.. note::
+   Forecast series passed to a forecaster as :class:`~assume.common.fast_pandas.FastSeries` are used as-is,
+   while any other type (``pd.Series``, list, scalar) is copied into a new array per forecaster.
+   For data that is identical for many units, such as fuel prices, create the ``FastSeries`` once and pass the
+   same objects to every forecaster to avoid one copy per unit. The CSV loader does this for ``fuel_prices``.
+   Shared series must not be modified in place, as the change would affect all units.
 
 .. note::
    Unit operators can also own a forecaster, :class:`~assume.common.forecaster.UnitsOperatorForecaster`,
@@ -149,7 +156,7 @@ Price forecast algorithms:
      - Description
    * - Naive (default)
      - ``price_naive_forecast``
-     - Merit-order dispatch against demand (excl. storages and DSM units) for all timesteps. Automatically uses elastic or inelastic clearing depending on demand unit types. Columns in ``forecast_df`` take precedence over calculated values.
+     - Merit-order clearing of the units' own bids for all timesteps (excl. storages and DSM units): power plants at marginal cost, demands at their price (elastic demands with their bids), exchanges at their import and export prices. For ``pay_as_bid`` markets the volume-weighted average price of the accepted supply, otherwise the clearing price. Other market mechanisms (e.g. ``complex_clearing``) are forecasted the same way, without block orders and grid constraints. Columns in ``forecast_df`` take precedence over calculated values.
    * - Keep
      - ``price_keep_given``
      - Keeps the forecast series provided at instantiation unchanged.
