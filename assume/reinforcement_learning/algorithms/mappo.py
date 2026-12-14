@@ -406,13 +406,14 @@ class PPO(ActorCriticAlgorithm):
         return th.maximum(loss, loss_clipped).mean()
 
     def on_episode_end(self) -> None:
-        """Train any transition left at the end of an episode, then clear the buffer.
+        """Fallback: train any transition still left at the end of an episode, then clear the buffer.
 
         ``update_policy`` keeps the last transition of each update window in the
-        buffer, because its bootstrap value needs the next observation. At the end
-        of the episode there is no next observation, so the leftover row is trained
-        with a bootstrap value of zero. The update clears the buffer, so no rollout
-        is carried into the next episode.
+        buffer, because its bootstrap value needs the next observation. In the last
+        scheduled update of the episode it runs as terminal instead, trains the whole
+        window including that row with a bootstrap value of zero, and clears the
+        buffer, so normally nothing is left here. Should rows remain anyway, they are
+        trained as terminal, so no rollout is carried into the next episode.
         """
         if self.buffer is None or self.buffer.pos == 0:
             return
@@ -431,6 +432,14 @@ class PPO(ActorCriticAlgorithm):
         7. Clearing the on-policy buffer after the update.
         """
         logger.debug("Updating Policy (PPO)")
+
+        # In the last scheduled update of the episode, train the whole window as terminal instead of holding back its last row for a separate one-row update.
+        role = self.learning_role
+        if (
+            role.last_update_timestamp is not None
+            and role.context.current_timestamp >= role.last_update_timestamp
+        ):
+            terminal = True
 
         # Rollout-buffer columns follow the order of rl_strats, as in store_experience
         strategies = list(self.learning_role.rl_strats.values())
