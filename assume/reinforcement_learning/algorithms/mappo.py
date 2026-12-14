@@ -522,7 +522,7 @@ class PPO(ActorCriticAlgorithm):
             }
 
         effective_batch_size = min(
-            self.algorithm_config.batch_size,
+            self.learning_config.batch_size,
             rollout_buffer.pos
             if not rollout_buffer.full
             else rollout_buffer.buffer_size,

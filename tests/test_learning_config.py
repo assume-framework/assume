@@ -54,7 +54,6 @@ def all_off_policy_values():
         "target_noise_clip": 0.6,
         "replay_buffer_size": 1234,
         "exploration_noise_std": 0.3,
-        "batch_size": 64,
     }
 
 
@@ -93,8 +92,14 @@ def test_migrates_all_legacy_off_policy_fields(all_off_policy_values):
 
 def test_migrates_legacy_fields_into_chosen_algorithm():
     with pytest.warns(FutureWarning):
-        config = LearningConfig.from_dict({"algorithm": "mappo", "batch_size": 32})
-    assert config.algorithm_config == MAPPOConfig(batch_size=32)
+        config = LearningConfig.from_dict({"algorithm": "maddpg", "gradient_steps": 7})
+    assert config.algorithm_config == MADDPGConfig(gradient_steps=7)
+
+
+def test_rejects_legacy_fields_not_used_by_algorithm():
+    with pytest.warns(FutureWarning):
+        with pytest.raises(ValueError, match="not used by 'mappo'"):
+            LearningConfig(algorithm="mappo", gradient_steps=7)
 
 
 def test_does_not_modify_input():
@@ -261,6 +266,7 @@ device: cpu
 training_episodes: 40
 validation_episodes_interval: 4
 train_freq: 12h
+batch_size: 64
 learning_rate: 0.0005
 learning_rate_schedule: linear
 early_stopping_steps: 8

@@ -103,7 +103,7 @@ class TD3(DDPG):
         for step in range(self.algorithm_config.gradient_steps):
             self.n_updates += 1
 
-            transitions = self.buffer.sample(self.algorithm_config.batch_size)
+            transitions = self.buffer.sample(self.learning_config.batch_size)
             states, actions, next_states, rewards = (
                 transitions.observations,
                 transitions.actions,
@@ -136,15 +136,15 @@ class TD3(DDPG):
                 next_actions = next_actions.transpose(0, 1).contiguous()
                 next_actions = next_actions.view(-1, n_rl_agents * self.act_dim)
 
-            all_actions = actions.view(self.algorithm_config.batch_size, -1)
+            all_actions = actions.view(self.learning_config.batch_size, -1)
 
             # Precompute unique observation parts for all agents
             unique_obs_from_others = states[
                 :, :, self.obs_dim - self.unique_obs_dim :
-            ].reshape(self.algorithm_config.batch_size, n_rl_agents, -1)
+            ].reshape(self.learning_config.batch_size, n_rl_agents, -1)
             next_unique_obs_from_others = next_states[
                 :, :, self.obs_dim - self.unique_obs_dim :
-            ].reshape(self.algorithm_config.batch_size, n_rl_agents, -1)
+            ].reshape(self.learning_config.batch_size, n_rl_agents, -1)
 
             #####################################################################
             # CRITIC UPDATE: Accumulate losses for all agents, then backprop once
@@ -177,18 +177,18 @@ class TD3(DDPG):
                 # Construct final state representations
                 all_states = th.cat(
                     (
-                        states[:, i, :].reshape(self.algorithm_config.batch_size, -1),
-                        other_unique_obs.reshape(self.algorithm_config.batch_size, -1),
+                        states[:, i, :].reshape(self.learning_config.batch_size, -1),
+                        other_unique_obs.reshape(self.learning_config.batch_size, -1),
                     ),
                     dim=1,
                 )
                 all_next_states = th.cat(
                     (
                         next_states[:, i, :].reshape(
-                            self.algorithm_config.batch_size, -1
+                            self.learning_config.batch_size, -1
                         ),
                         other_next_unique_obs.reshape(
-                            self.algorithm_config.batch_size, -1
+                            self.learning_config.batch_size, -1
                         ),
                     ),
                     dim=1,
@@ -274,9 +274,9 @@ class TD3(DDPG):
                     )
                     all_states_i = th.cat(
                         (
-                            state_i.reshape(self.algorithm_config.batch_size, -1),
+                            state_i.reshape(self.learning_config.batch_size, -1),
                             other_unique_obs.reshape(
-                                self.algorithm_config.batch_size, -1
+                                self.learning_config.batch_size, -1
                             ),
                         ),
                         dim=1,
@@ -288,7 +288,7 @@ class TD3(DDPG):
 
                     # Flatten again for the critic
                     all_actions_clone = all_actions_clone.view(
-                        self.algorithm_config.batch_size, -1
+                        self.learning_config.batch_size, -1
                     )
 
                     # Calculate actor loss (negative Q1 of the updated action)

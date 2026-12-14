@@ -18,6 +18,7 @@ base_case_2019_with_storage:
     # learning_rate_schedule: linear
     training_episodes: 100
     train_freq: 720h
+    batch_size: 256
     gamma: 0.999
     device: cpu
     validation_episodes_interval: 5
@@ -25,7 +26,6 @@ base_case_2019_with_storage:
     # early_stopping_threshold: 0.05
     algorithm:
       name: matd3
-      batch_size: 256
       episodes_collecting_initial_experience: 5
       gradient_steps: 720
       action_noise_schedule: linear
@@ -65,6 +65,7 @@ base_case_2019_with_storage_mappo:
     learning_rate: 0.001
     training_episodes: 100
     train_freq: 720h
+    batch_size: 256
     gamma: 0.999
     device: cpu
     validation_episodes_interval: 5
@@ -72,7 +73,6 @@ base_case_2019_with_storage_mappo:
     actor_architecture: mlp
     algorithm:
       name: mappo
-      batch_size: 256
       action_std_init: 0.2
       clip_ratio: 0.2
       entropy_coef: 0.01
@@ -113,12 +113,12 @@ base_case_2019_with_storage_maddpg:
     learning_rate: 0.001
     training_episodes: 100
     train_freq: 720h
+    batch_size: 256
     gamma: 0.999
     device: cpu
     validation_episodes_interval: 5
     algorithm:
       name: maddpg
-      batch_size: 256
       episodes_collecting_initial_experience: 5
       gradient_steps: 720
       action_noise_schedule: linear

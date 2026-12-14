@@ -19,12 +19,12 @@ base:
     learning_rate: 0.0003
     training_episodes: 30
     train_freq: 720h
+    batch_size: 256
     gamma: 0.999
     device: cpu
     validation_episodes_interval: 5
     algorithm:
       name: matd3
-      batch_size: 256
       episodes_collecting_initial_experience: 5
       gradient_steps: 720
       noise_sigma: 0.1
@@ -65,11 +65,11 @@ tiny:
     training_episodes: 5
     validation_episodes_interval: 2
     train_freq: 24h
+    batch_size: 64
     gamma: 0.99
     device: cpu
     algorithm:
       name: matd3
-      batch_size: 64
       episodes_collecting_initial_experience: 1
       gradient_steps: 24
       noise_sigma: 0.1
@@ -110,12 +110,12 @@ base_mappo:
     learning_rate: 0.0003
     training_episodes: 30
     train_freq: 720h
+    batch_size: 256
     gamma: 0.999
     device: cpu
     validation_episodes_interval: 5
     algorithm:
       name: mappo
-      batch_size: 256
       action_std_init: 0.2
       clip_ratio: 0.2
       entropy_coef: 0.01
@@ -158,12 +158,12 @@ base_maddpg:
     learning_rate: 0.0003
     training_episodes: 30
     train_freq: 720h
+    batch_size: 256
     gamma: 0.999
     device: cpu
     validation_episodes_interval: 5
     algorithm:
       name: maddpg
-      batch_size: 256
       episodes_collecting_initial_experience: 5
       gradient_steps: 720
       noise_sigma: 0.1
@@ -204,11 +204,11 @@ tiny_mappo:
     training_episodes: 5
     validation_episodes_interval: 2
     train_freq: 24h
+    batch_size: 64
     gamma: 0.99
     device: cpu
     algorithm:
       name: mappo
-      batch_size: 64
       action_std_init: 0.2
       clip_ratio: 0.2
       entropy_coef: 0.01
@@ -251,11 +251,11 @@ tiny_maddpg:
     training_episodes: 5
     validation_episodes_interval: 2
     train_freq: 24h
+    batch_size: 64
     gamma: 0.99
     device: cpu
     algorithm:
       name: maddpg
-      batch_size: 64
       episodes_collecting_initial_experience: 1
       gradient_steps: 24
       noise_sigma: 0.1

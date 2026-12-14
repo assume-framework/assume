@@ -60,10 +60,10 @@ def base_learning_config() -> dict:
             early_stopping_steps=10,
             early_stopping_threshold=0.05,
             learning_rate=1e-4,
+            batch_size=10,
             gamma=0.99,
             algorithm={
                 "name": "mappo",
-                "batch_size": 10,
                 "clip_ratio": 0.2,
                 "clip_range_vf": 0.15,
                 "entropy_coef": 0.01,

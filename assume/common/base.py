@@ -1118,14 +1118,7 @@ class BaseStrategy:
 class AlgorithmConfig:
     """
     Base class for the settings of one learning algorithm, which each subclass names in `name`.
-
-    Parameters:
-        batch_size (int): The batch size of experiences used for each gradient step.
-            Larger batches provide more stable gradients but require more memory. In environments with many learning agents we advise small batch sizes.
-            Default is 128.
     """
-
-    batch_size: int = 128
 
 
 @dataclass
@@ -1137,7 +1130,6 @@ class MADDPGConfig(AlgorithmConfig):
     target network updates and exploration noise.
 
     Parameters:
-        batch_size (int): The batch size of experiences sampled from the replay buffer for each gradient step. Default is 128.
         exploration_noise_std (float): The standard deviation of the Gaussian noise that is used as action during
             the first episodes_collecting_initial_experience episodes, in which the actor network is not used yet.
             Higher values cover a larger part of the action space. Afterwards, the exploration noise is defined by
@@ -1217,7 +1209,6 @@ class MAPPOConfig(AlgorithmConfig):
     number of optimization epochs, and loss coefficients.
 
     Parameters:
-        batch_size (int): The minibatch size used to split the rollout. Default is 128.
         clip_ratio (float): The clipping ratio for the PPO surrogate objective. Default is 0.1.
         clip_range_vf (float | None): The clipping range for PPO value updates. Disabled by default.
         entropy_coef (float): Coefficient for entropy term in loss. Default is 0.01.
@@ -1294,6 +1285,10 @@ class LearningConfig:
             to evaluate the current policy's performance without training updates. Default is 5.
         train_freq (str): Defines the frequency in time steps at which the actor and critic networks are updated.
             For MAPPO, this is also the length of the rollout. Accepts time strings like "24h" for 24 hours or "1d" for 1 day. Default is "24h".
+        batch_size (int): The batch size of experiences sampled from the replay buffer for each training update, for MAPPO
+            the size of the minibatches the rollout is split into.
+            Larger batches provide more stable gradients but require more memory. In environments with many learning agents we advise small batch sizes.
+            Default is 128.
         learning_rate (float): The learning rate (step size) for the optimizer, which controls how much the
             policy and value networks are updated during training. Default is 0.001.
         learning_rate_schedule (str | None): Which learning rate decay schedule to use. Currently only "linear"
@@ -1332,6 +1327,7 @@ class LearningConfig:
     training_episodes: int = 100
     validation_episodes_interval: int = 5
     train_freq: str = "24h"
+    batch_size: int = 128
     learning_rate: float = 0.001
     learning_rate_schedule: str | None = None
     early_stopping_steps: int | None = None
@@ -1356,7 +1352,7 @@ class LearningConfig:
         # Newer configs are passed on unchanged
         if not legacy_values:
             return cls(**learning_dict)
-        # In configs up to 0.7.1, only "matd3" (default) was available as learning algorithm
+        # Up to 0.7.1 algorithm was only a name, by default "matd3"
         name = learning_dict.get("algorithm", "matd3")
         # Top-level settings next to an algorithm block are ambiguous, so they are rejected
         if not isinstance(name, str):
