@@ -110,17 +110,26 @@ class RLAlgorithm:
             strategy: The learning strategy that registered with the learning role.
         """
 
-    def get_progress_remaining(self) -> float:
+    def get_progress_remaining(self, timestamp: float | None = None) -> float:
         """Get the remaining learning progress from the simulation run.
-        Per default consider initial experience episodes and training episodes, and the elapsed time within the current episode.
+
+        Considers the initial experience episodes, the training episodes and the
+        elapsed time within the current episode. Algorithms without an initial
+        experience phase (e.g. PPO) keep ``episodes_collecting_initial_experience``
+        at 0, so the progress then only depends on the training episodes.
+
+        Args:
+            timestamp: The timestamp to get the progress for. Defaults to the current
+                simulation time. Pass it explicitly when the world clock is not
+                running yet, e.g. at the start of an episode.
 
         Returns:
             The remaining progress as a float between 0 and 1.
         """
+        if timestamp is None:
+            timestamp = self.learning_role.context.current_timestamp
         total_duration = self.learning_role.end - self.learning_role.start
-        elapsed_duration = (
-            self.learning_role.context.current_timestamp - self.learning_role.start
-        )
+        elapsed_duration = timestamp - self.learning_role.start
 
         initial_experience_episodes = self.episodes_collecting_initial_experience
         learning_episodes = (

@@ -157,28 +157,6 @@ class PPO(ActorCriticAlgorithm):
         noise = th.zeros_like(action, dtype=strategy.float_type)
         return action, noise, None
 
-    def get_progress_remaining(self) -> float:
-        """Get the remaining learning progress from the simulation run. With Mappo Without initial experience episodes, the progress is calculated based on the number of training episodes completed and the elapsed time within the current episode.
-
-        Returns:
-            The remaining progress as a float between 0 and 1.
-        """
-
-        total_duration = self.learning_role.end - self.learning_role.start
-        elapsed_duration = (
-            self.learning_role.context.current_timestamp - self.learning_role.start
-        )
-
-        # For on-policy algorithms, simpler progress calculation
-        total_episodes = self.learning_config.training_episodes
-        progress_remaining = (
-            1
-            - (self.learning_role.episodes_done + elapsed_duration / total_duration)
-            / total_episodes
-        )
-
-        return progress_remaining
-
     @staticmethod
     def _normalize_advantages(advantages: th.Tensor) -> th.Tensor:
         """Normalizing rollout advantages independently for each agent"""
