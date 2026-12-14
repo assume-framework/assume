@@ -8,13 +8,14 @@ from unittest.mock import patch
 import pandas as pd
 import pytest
 
-from assume.common.base import ALGORITHM_CATEGORIES, LearningConfig, is_on_policy
+from assume.common.base import LearningConfig
 from assume.common.forecaster import UnitForecaster
 
 try:
     import torch as th
 
     from assume.reinforcement_learning import Learning
+    from assume.reinforcement_learning.algorithms.base_algorithm import RLAlgorithm
     from assume.strategies.learning_strategies import StorageEnergyLearningStrategy
 except ImportError:
     th = None
@@ -23,7 +24,7 @@ from assume.common.market_objects import MarketConfig
 from assume.units import Storage
 
 
-@pytest.fixture(params=ALGORITHM_CATEGORIES)
+@pytest.fixture(params=["mappo", "matd3", "maddpg"])
 def storage_unit(request) -> Storage:
     """
     Fixture to create a Storage unit instance with example parameters.
@@ -68,16 +69,17 @@ def storage_unit(request) -> Storage:
 
 
 def get_extra_data(strategy):
-    algorithm = strategy.learning_role.learning_config.algorithm
-    if not is_on_policy(algorithm):
-        return None
+    """Dummy extra_data for the fields the algorithm caches beyond the standard ones.
 
-    standard_fields = {"obs", "actions", "noises", "rewards", "regret", "profit"}
-    return {
-        field: 0.0
+    Mirrors ``RLAlgorithm.get_action``: None when the algorithm (e.g. MATD3)
+    caches nothing extra, otherwise one value per extra buffer field (e.g. PPO).
+    """
+    extra_fields = [
+        field
         for field in strategy.learning_role.buffer_fields
-        if field not in standard_fields
-    }
+        if field not in RLAlgorithm.buffer_fields
+    ]
+    return {field: 0.0 for field in extra_fields} or None
 
 
 @pytest.fixture

@@ -1114,24 +1114,6 @@ class BaseStrategy:
         unit.forecaster.update(*args, **kwargs)
 
 
-# Algorithm category mapping
-ALGORITHM_CATEGORIES = {
-    "mappo": "on-policy",
-    "matd3": "off-policy",
-    "maddpg": "off-policy",
-}
-
-
-def is_on_policy(algorithm_name: str) -> bool:
-    """Check if algorithm is on-policy."""
-    return ALGORITHM_CATEGORIES.get(algorithm_name) == "on-policy"
-
-
-def is_off_policy(algorithm_name: str) -> bool:
-    """Check if algorithm is off-policy."""
-    return ALGORITHM_CATEGORIES.get(algorithm_name) == "off-policy"
-
-
 @dataclass
 class OffPolicyConfig:
     """
