@@ -109,7 +109,9 @@ class ReplayBuffer:
                 )
 
     def size(self):
-        """Return the current size of the buffer.
+        """
+        Return the current size of the buffer (i.e. number of transitions
+        stored in the buffer).
 
         Returns:
             buffer_size(int): The current size of the buffer

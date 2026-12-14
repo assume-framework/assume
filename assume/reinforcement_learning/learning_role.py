@@ -438,17 +438,14 @@ class Learning(Role):
     def get_inter_episodic_data(self):
         """Dump the inter-episodic data to a dict for storing across simulation runs.
 
+        Lets the algorithm finish the episode first (see ``RLAlgorithm.on_episode_end``),
+        which may run a last policy update and clear the buffer.
+
         Returns:
             The inter-episodic data to be stored.
         """
-
-        buffer = self.rl_algorithm.buffer
-        if buffer is not None and not self.rl_algorithm.retain_buffer_between_episodes:
-            close_rollout = getattr(self.rl_algorithm, "close_rollout", None)
-            if close_rollout is not None:
-                close_rollout()
-            else:
-                buffer.reset()
+        # Must run before extract_policy, so a final update is part of the stored policy
+        self.rl_algorithm.on_episode_end()
 
         return {
             "episodes_done": self.episodes_done,
@@ -456,7 +453,7 @@ class Learning(Role):
             "max_eval": self.max_eval,
             "all_eval": self.rl_eval,
             "avg_all_eval": self.avg_rewards,
-            "buffer": buffer,
+            "buffer": self.rl_algorithm.buffer,
             "actors_and_critics": self.rl_algorithm.extract_policy(),
             "cumulative_gradient_steps": getattr(
                 self.rl_algorithm, "cumulative_gradient_steps", 0

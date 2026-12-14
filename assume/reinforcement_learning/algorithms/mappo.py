@@ -55,7 +55,6 @@ class PPO(ActorCriticAlgorithm):
         "latent_actions",
         "policy_versions",
     )
-    retain_buffer_between_episodes = False
 
     def __init__(
         self,
@@ -444,10 +443,14 @@ class PPO(ActorCriticAlgorithm):
         loss_clipped = F.mse_loss(values_clipped, returns, reduction="none")
         return th.maximum(loss, loss_clipped).mean()
 
-    def close_rollout(self) -> None:
+    def on_episode_end(self) -> None:
         """Train any transition left at the end of an episode, then clear the buffer.
 
-        The leftover row has no following observation, so its bootstrap value is zero.
+        ``update_policy`` keeps the last transition of each update window in the
+        buffer, because its bootstrap value needs the next observation. At the end
+        of the episode there is no next observation, so the leftover row is trained
+        with a bootstrap value of zero. The update clears the buffer, so no rollout
+        is carried into the next episode.
         """
         if self.buffer is None or self.buffer.pos == 0:
             return

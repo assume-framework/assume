@@ -60,7 +60,6 @@ class RLAlgorithm:
         "regret",
         "profit",
     )
-    retain_buffer_between_episodes = True
 
     def __init__(self, learning_role):
         """Initialize the RL algorithm.
@@ -320,6 +319,19 @@ class RLAlgorithm:
         raise NotImplementedError(
             f"{type(self).__name__} must implement update_policy()"
         )
+
+    def on_episode_end(self) -> None:
+        """Optional hook: finish the episode before its policy and buffer are stored.
+
+        Called by ``Learning.get_inter_episodic_data`` at the end of every episode,
+        before the policy is extracted, so any update made here is part of the
+        stored policy.
+
+        The default does nothing, so the buffer is carried over into the next
+        episode, as off-policy algorithms (DDPG, TD3) need for their replay buffer.
+        On-policy algorithms (PPO) override this to train on the experience that
+        is still left in the buffer and then clear it.
+        """
 
     def load_obj(self, directory: Path):
         """Load a serialized object from directory.
