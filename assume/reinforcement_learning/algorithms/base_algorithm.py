@@ -72,6 +72,7 @@ class RLAlgorithm:
 
         self.learning_role = learning_role
         self.learning_config = learning_role.learning_config
+        self.algorithm_config = self.learning_config.algorithm_config
 
         if self.learning_config.actor_architecture in actor_architecture_aliases.keys():
             self.actor_architecture_class = actor_architecture_aliases[
@@ -281,7 +282,7 @@ class RLAlgorithm:
             A (gradient_step_range, base_step) tuple.
         """
         learning_role = self.learning_role
-        off_policy_config = self.learning_config.off_policy
+        off_policy_config = self.algorithm_config
 
         actual_gradient_steps = off_policy_config.gradient_steps
         gradient_step_range = range(actual_gradient_steps)

@@ -66,7 +66,7 @@ class DDPG(ActorCriticAlgorithm):
 
         # Episodes of random actions before learning starts
         self.episodes_collecting_initial_experience = (
-            self.learning_config.off_policy.episodes_collecting_initial_experience
+            self.algorithm_config.episodes_collecting_initial_experience
         )
 
     def create_buffer(self, time_step) -> ReplayBuffer:
@@ -76,7 +76,7 @@ class DDPG(ActorCriticAlgorithm):
             time_step: Not used for this algorithm, but included for interface consistency.
         """
         return ReplayBuffer(
-            buffer_size=self.learning_config.off_policy.replay_buffer_size,
+            buffer_size=self.algorithm_config.replay_buffer_size,
             obs_dim=self.obs_dim,
             act_dim=self.act_dim,
             n_rl_units=len(self.learning_role.rl_strats),
@@ -112,7 +112,7 @@ class DDPG(ActorCriticAlgorithm):
         The noise decay factor is applied to the action noise of every
         strategy at each policy update.
         """
-        off_policy_config = self.learning_config.off_policy
+        off_policy_config = self.algorithm_config
 
         if off_policy_config.action_noise_schedule == "linear":
             self.calc_noise_from_progress = linear_schedule_func(
@@ -128,9 +128,10 @@ class DDPG(ActorCriticAlgorithm):
         the noise added to the actor output, preceded by an initial phase of purely
         random actions.
         """
-        off_policy_config = self.learning_config.off_policy
+        off_policy_config = self.algorithm_config
 
         strategy.collect_initial_experience_mode = True
+        strategy.exploration_noise_std = off_policy_config.exploration_noise_std
         strategy.action_noise = NormalActionNoise(
             mu=0.0,
             sigma=off_policy_config.noise_sigma,
@@ -210,7 +211,7 @@ class DDPG(ActorCriticAlgorithm):
                 }
                 for u_id in self.learning_role.rl_strats.keys()
             }
-            for _ in range(self.learning_config.off_policy.gradient_steps)
+            for _ in range(self.algorithm_config.gradient_steps)
         ]
 
         # Update noise decay and learning rate based on training progress
@@ -227,11 +228,11 @@ class DDPG(ActorCriticAlgorithm):
             strategy.action_noise.update_noise_decay(updated_noise_decay)
 
         # Perform gradient updates for specified number of steps
-        for step in range(self.learning_config.off_policy.gradient_steps):
+        for step in range(self.algorithm_config.gradient_steps):
             self.n_updates += 1
 
             # Sample transition batch from replay buffer
-            transitions = self.buffer.sample(self.learning_config.batch_size)
+            transitions = self.buffer.sample(self.algorithm_config.batch_size)
 
             states, actions, next_states, rewards = (
                 transitions.observations,
@@ -254,16 +255,16 @@ class DDPG(ActorCriticAlgorithm):
                 next_actions = next_actions.transpose(0, 1).contiguous()
                 next_actions = next_actions.view(-1, n_rl_agents * self.act_dim)
 
-            all_actions = actions.view(self.learning_config.batch_size, -1)
+            all_actions = actions.view(self.algorithm_config.batch_size, -1)
 
             # Extract unique observations for centralized critic construction
             unique_obs_from_others = states[
                 :, :, self.obs_dim - self.unique_obs_dim :
-            ].reshape(self.learning_config.batch_size, n_rl_agents, -1)
+            ].reshape(self.algorithm_config.batch_size, n_rl_agents, -1)
 
             next_unique_obs_from_others = next_states[
                 :, :, self.obs_dim - self.unique_obs_dim :
-            ].reshape(self.learning_config.batch_size, n_rl_agents, -1)
+            ].reshape(self.algorithm_config.batch_size, n_rl_agents, -1)
 
             # ------------------------------------------------------------
             # CRITIC UPDATE PHASE
@@ -292,18 +293,18 @@ class DDPG(ActorCriticAlgorithm):
 
                 all_states = th.cat(
                     (
-                        states[:, i, :].reshape(self.learning_config.batch_size, -1),
-                        other_unique_obs.reshape(self.learning_config.batch_size, -1),
+                        states[:, i, :].reshape(self.algorithm_config.batch_size, -1),
+                        other_unique_obs.reshape(self.algorithm_config.batch_size, -1),
                     ),
                     dim=1,
                 )
                 all_next_states = th.cat(
                     (
                         next_states[:, i, :].reshape(
-                            self.learning_config.batch_size, -1
+                            self.algorithm_config.batch_size, -1
                         ),
                         other_next_unique_obs.reshape(
-                            self.learning_config.batch_size, -1
+                            self.algorithm_config.batch_size, -1
                         ),
                     ),
                     dim=1,
@@ -368,8 +369,8 @@ class DDPG(ActorCriticAlgorithm):
                 )
                 all_states_i = th.cat(
                     (
-                        state_i.reshape(self.learning_config.batch_size, -1),
-                        other_unique_obs.reshape(self.learning_config.batch_size, -1),
+                        state_i.reshape(self.algorithm_config.batch_size, -1),
+                        other_unique_obs.reshape(self.algorithm_config.batch_size, -1),
                     ),
                     dim=1,
                 )
@@ -377,7 +378,7 @@ class DDPG(ActorCriticAlgorithm):
                 all_actions_clone = actions.clone().detach()
                 all_actions_clone[:, i, :] = action_i
                 all_actions_clone = all_actions_clone.view(
-                    self.learning_config.batch_size, -1
+                    self.algorithm_config.batch_size, -1
                 )
 
                 # Actor loss: maximize Q-value
@@ -424,12 +425,12 @@ class DDPG(ActorCriticAlgorithm):
             polyak_update(
                 all_critic_params,
                 all_target_critic_params,
-                self.learning_config.off_policy.tau,
+                self.algorithm_config.tau,
             )
             polyak_update(
                 all_actor_params,
                 all_target_actor_params,
-                self.learning_config.off_policy.tau,
+                self.algorithm_config.tau,
             )
 
         # Log gradient parameters and metrics to output

@@ -6,7 +6,7 @@ import logging
 import math
 import warnings
 from collections import defaultdict
-from dataclasses import InitVar, dataclass, field
+from dataclasses import InitVar, dataclass, field, fields
 from datetime import datetime, timedelta
 
 import numpy as np
@@ -1115,20 +1115,37 @@ class BaseStrategy:
 
 
 @dataclass
-class OffPolicyConfig:
+class AlgorithmConfig:
     """
-    Configuration for off-policy algorithms (MATD3/MADDPG) hyperparameters.
-
-    These parameters control the off-policy actor-critic algorithm behavior such as delayed policy updates,
-    target network updates, and exploration noise.
+    Base class for the settings of one learning algorithm, which each subclass names in `name`.
 
     Parameters:
+        batch_size (int): The batch size of experiences used for each gradient step.
+            Larger batches provide more stable gradients but require more memory. In environments with many learning agents we advise small batch sizes.
+            Default is 128.
+    """
+
+    batch_size: int = 128
+
+
+@dataclass
+class MADDPGConfig(AlgorithmConfig):
+    """
+    Configuration for MADDPG hyperparameters.
+
+    These parameters control the off-policy actor-critic algorithm behavior such as
+    target network updates and exploration noise.
+
+    Parameters:
+        batch_size (int): The batch size of experiences sampled from the replay buffer for each gradient step. Default is 128.
+        exploration_noise_std (float): The standard deviation of the Gaussian noise that is used as action during
+            the first episodes_collecting_initial_experience episodes, in which the actor network is not used yet.
+            Higher values cover a larger part of the action space. Afterwards, the exploration noise is defined by
+            noise_sigma, noise_scale and noise_dt. Default is 0.2.
         episodes_collecting_initial_experience (int): The number of episodes at the start during which random
             actions are chosen instead of using the actor network. Default is 5.
         gradient_steps (int): The number of gradient descent steps performed during each training update. Default is 100.
         replay_buffer_size (int): The maximum number of transitions stored in the replay buffer. Default is 50000.
-        policy_delay (int): The frequency (in gradient steps) at which the actor policy is updated.
-            Some algorithms update the critic more frequently than the actor to stabilize training. Default is 2.
         noise_sigma (float): The standard deviation of the Ornstein-Uhlenbeck or Gaussian noise distribution
             used to generate exploration noise added to actions. Default is 0.1.
         noise_scale (int): The scale factor multiplied by the noise drawn from the distribution.
@@ -1136,25 +1153,21 @@ class OffPolicyConfig:
         noise_dt (int): The time step parameter for the Ornstein-Uhlenbeck process, which determines how
             quickly the noise decays over time. Used for noise scheduling. Default is 1.
         action_noise_schedule (str | None): Which action noise decay schedule to use. Currently only "linear"
-            decay is available, which linearly decreases exploration noise over training. Default is "linear".
+            decay is available, which linearly decreases exploration noise over training. Default is None.
         tau (float): The soft update coefficient for updating target networks. Controls how slowly target
             networks track the main networks. Smaller values mean slower updates. Default is 0.005.
-        target_policy_noise (float): The standard deviation of noise added to target policy actions during
-            critic updates. This smoothing helps prevent overfitting to narrow policy peaks. Default is 0.2.
-        target_noise_clip (float): The maximum absolute value for clipping the target policy noise.
-            Prevents the noise from being too large. Default is 0.5.
     """
 
+    name = "maddpg"
+
+    exploration_noise_std: float = 0.2
     episodes_collecting_initial_experience: int = 5
     gradient_steps: int = 100
     noise_dt: int = 1
     noise_scale: int = 1
     noise_sigma: float = 0.1
     action_noise_schedule: str | None = None
-    policy_delay: int = 2
     tau: float = 0.005
-    target_policy_noise: float = 0.2
-    target_noise_clip: float = 0.5
     replay_buffer_size: int = 50000
 
     def __post_init__(self):
@@ -1175,14 +1188,36 @@ class OffPolicyConfig:
 
 
 @dataclass
-class OnPolicyConfig:
+class MATD3Config(MADDPGConfig):
     """
-    Configuration for on-policy algorithms (PPO/MAPPO) hyperparameters.
+    Configuration for MATD3 hyperparameters, all MADDPG parameters plus:
+
+    Parameters:
+        policy_delay (int): The frequency (in gradient steps) at which the actor policy is updated.
+            Some algorithms update the critic more frequently than the actor to stabilize training. Default is 2.
+        target_policy_noise (float): The standard deviation of noise added to target policy actions during
+            critic updates. This smoothing helps prevent overfitting to narrow policy peaks. Default is 0.2.
+        target_noise_clip (float): The maximum absolute value for clipping the target policy noise.
+            Prevents the noise from being too large. Default is 0.5.
+    """
+
+    name = "matd3"
+
+    policy_delay: int = 2
+    target_policy_noise: float = 0.2
+    target_noise_clip: float = 0.5
+
+
+@dataclass
+class MAPPOConfig(AlgorithmConfig):
+    """
+    Configuration for MAPPO hyperparameters.
 
     These parameters control the PPO algorithm behavior such as clipping ranges,
     number of optimization epochs, and loss coefficients.
 
     Parameters:
+        batch_size (int): The minibatch size used to split the rollout. Default is 128.
         clip_ratio (float): The clipping ratio for the PPO surrogate objective. Default is 0.1.
         clip_range_vf (float | None): The clipping range for PPO value updates. Disabled by default.
         entropy_coef (float): Coefficient for entropy term in loss. Default is 0.01.
@@ -1193,6 +1228,8 @@ class OnPolicyConfig:
         action_std_init (float): Initial Gaussian standard deviation before tanh squashing.
             Remains learnable during training. Default is 1.0.
     """
+
+    name = "mappo"
 
     clip_ratio: float = 0.1
     clip_range_vf: float | None = None
@@ -1206,6 +1243,39 @@ class OnPolicyConfig:
     def __post_init__(self):
         if not np.isfinite(self.action_std_init) or self.action_std_init <= 0:
             raise ValueError("action_std_init must be finite and greater than zero")
+
+
+# Settings class of each available learning algorithm
+ALGORITHM_CONFIGS = {
+    config_class.name: config_class
+    for config_class in (MATD3Config, MADDPGConfig, MAPPOConfig)
+}
+
+# Top-level learning_config fields of version 0.7.1 that are now algorithm settings
+LEGACY_ALGORITHM_KEYS = (
+    "episodes_collecting_initial_experience",
+    "gradient_steps",
+    "noise_sigma",
+    "noise_scale",
+    "noise_dt",
+    "action_noise_schedule",
+    "tau",
+    "policy_delay",
+    "target_policy_noise",
+    "target_noise_clip",
+    "replay_buffer_size",
+    "exploration_noise_std",
+    "batch_size",
+)
+
+# Deprecation messages already shown, as a new LearningConfig is created in every episode
+_shown_deprecations = set()
+
+
+def _warn_once(message: str, stacklevel: int) -> None:
+    if message not in _shown_deprecations:
+        _shown_deprecations.add(message)
+        warnings.warn(message, FutureWarning, stacklevel=stacklevel + 1)
 
 
 class _Unset:
@@ -1239,22 +1309,12 @@ class LearningConfig:
 
         device (str): The device to use for PyTorch computations. Options include "cpu", "cuda", or specific
             CUDA devices like "cuda:0". Default is "cpu".
-        episodes_collecting_initial_experience (int): The number of episodes at the start during which random
-            actions are chosen instead of using the actor network. This helps populate the replay buffer with
-            diverse experiences. Default is 5.
-        exploration_noise_std (float): The standard deviation of the Gaussian noise that is used as action during
-            the first episodes_collecting_initial_experience episodes, in which the actor network is not used yet.
-            Higher values cover a larger part of the action space. Afterwards, the exploration noise is defined by
-            noise_sigma, noise_scale and noise_dt. Default is 0.2.
         training_episodes (int): The number of training episodes, where one episode is the entire simulation
             horizon specified in the general config. Default is 100.
         validation_episodes_interval (int): The interval (in episodes) at which validation episodes are run
             to evaluate the current policy's performance without training updates. Default is 5.
         train_freq (str): Defines the frequency in time steps at which the actor and critic networks are updated.
-            Accepts time strings like "24h" for 24 hours or "1d" for 1 day. Default is "24h".
-        batch_size (int): The batch size of experiences sampled from the replay buffer for each training update.
-            Larger batches provide more stable gradients but require more memory. In environments with many learning agents we advise small batch sizes.
-            Default is 128.
+            For MAPPO, this is also the length of the rollout. Accepts time strings like "24h" for 24 hours or "1d" for 1 day. Default is "24h".
         learning_rate (float): The learning rate (step size) for the optimizer, which controls how much the
             policy and value networks are updated during training. Default is 0.001.
         learning_rate_schedule (str | None): Which learning rate decay schedule to use. Currently only "linear"
@@ -1266,17 +1326,19 @@ class LearningConfig:
             early stopping. If the reward improvement is less than this threshold over early_stopping_steps,
             training is terminated early. Default is 0.05. Only available if early_stopping_steps is set.
 
-        algorithm (str): Specifies which reinforcement learning algorithm to use. Options include "matd3"
-            (Multi-Agent Twin Delayed Deep Deterministic Policy Gradient), "maddpg" (Multi-Agent Deep Deterministic Policy Gradient), and "mappo" (Multi-Agent Proximal Policy Optimization). Default is "matd3".
+        algorithm (str | dict | AlgorithmConfig): The learning algorithm and its settings. Either the name of the
+            algorithm ("matd3", "maddpg" or "mappo") to use its default settings, or a dict with the "name" and the
+            settings that differ from the defaults (see MATD3Config, MADDPGConfig and MAPPOConfig). Settings
+            that the chosen algorithm does not use are rejected. After initialization, this holds the name and
+            algorithm_config holds the settings. Default is "matd3".
         gamma (float): The discount factor for future rewards, ranging from 0 to 1. Higher values give more
             weight to long-term rewards in decision-making. Default is 0.99.
         actor_architecture (str): The architecture of the neural networks used for the actors. Options include
             "mlp" (Multi-Layer Perceptron) and "lstm" (Long Short-Term Memory). Default is "mlp".
         seed (int | None): Seed for rollout sampling. Replay sampling uses the global NumPy stream, which the study-case seed already sets. Copied from the study-case seed when omitted. Default is None.
 
-        off_policy (OffPolicyConfig): Nested configuration for off-policy algorithms (MATD3/MADDPG) hyperparameters.
-        on_policy (OnPolicyConfig): Nested configuration for on-policy algorithms (PPO/MAPPO) hyperparameters.
-
+    The top-level keys of version 0.7.1 that are now algorithm settings (see LEGACY_ALGORITHM_KEYS) are
+    still accepted together with an algorithm name, but deprecated.
     """
 
     learning_mode: bool = False
@@ -1289,25 +1351,20 @@ class LearningConfig:
     max_bid_price: float | None = 100.0
 
     device: str = "cpu"
-    exploration_noise_std: float = 0.2
     training_episodes: int = 100
     validation_episodes_interval: int = 5
     train_freq: str = "24h"
-    batch_size: int = 128
     learning_rate: float = 0.001
     learning_rate_schedule: str | None = None
     early_stopping_steps: int | None = None
     early_stopping_threshold: float = 0.05
 
-    algorithm: str = "matd3"
+    algorithm: str | dict | AlgorithmConfig = "matd3"
     gamma: float = 0.99
     actor_architecture: str = "mlp"
     seed: int | None = None
 
-    # Nested algorithm configurations
-    # Keeping the supplied keys until merging the legacy settings
-    off_policy: OffPolicyConfig | dict = field(default_factory=dict)
-    on_policy: OnPolicyConfig = field(default_factory=OnPolicyConfig)
+    algorithm_config: AlgorithmConfig = field(init=False)
 
     # Accepting legacy settings during initialization without storing them twice
     episodes_collecting_initial_experience: InitVar[int | _Unset] = _UNSET
@@ -1321,6 +1378,8 @@ class LearningConfig:
     target_policy_noise: InitVar[float | _Unset] = _UNSET
     target_noise_clip: InitVar[float | _Unset] = _UNSET
     replay_buffer_size: InitVar[int | _Unset] = _UNSET
+    exploration_noise_std: InitVar[float | _Unset] = _UNSET
+    batch_size: InitVar[int | _Unset] = _UNSET
 
     def __post_init__(
         self,
@@ -1335,8 +1394,10 @@ class LearningConfig:
         target_policy_noise,
         target_noise_clip,
         replay_buffer_size,
+        exploration_noise_std,
+        batch_size,
     ):
-        """Migrating legacy settings and preparing nested configs with their defaults"""
+        """Migrating legacy settings and creating the settings of the chosen algorithm"""
         legacy_values = {
             "episodes_collecting_initial_experience": episodes_collecting_initial_experience,
             "gradient_steps": gradient_steps,
@@ -1349,37 +1410,98 @@ class LearningConfig:
             "target_policy_noise": target_policy_noise,
             "target_noise_clip": target_noise_clip,
             "replay_buffer_size": replay_buffer_size,
+            "exploration_noise_std": exploration_noise_std,
+            "batch_size": batch_size,
         }
         legacy_values = {
             key: value for key, value in legacy_values.items() if value is not _UNSET
         }
+
+        if isinstance(self.algorithm, AlgorithmConfig):
+            name, settings = self.algorithm.name, None
+        elif isinstance(self.algorithm, dict):
+            # copying, as the same dict is used again in every episode
+            settings = dict(self.algorithm)
+            name = settings.pop("name", None)
+            if name is None:
+                raise ValueError(
+                    "learning_config.algorithm needs a 'name', e.g. 'name: matd3'"
+                )
+        elif isinstance(self.algorithm, str):
+            name, settings = self.algorithm, {}
+        else:
+            raise TypeError(
+                "learning_config.algorithm must be a name, a dict or an AlgorithmConfig"
+            )
+
+        if name not in ALGORITHM_CONFIGS:
+            raise ValueError(
+                f"Learning algorithm '{name}' is not available. Choose one of {list(ALGORITHM_CONFIGS)}"
+            )
+
         if legacy_values:
-            warnings.warn(
-                f"The following learning_config fields must now be placed under 'off_policy': {', '.join(sorted(legacy_values))}. Top-level support is deprecated.",
-                DeprecationWarning,
+            if not isinstance(self.algorithm, str):
+                raise ValueError(
+                    f"Move {sorted(legacy_values)} from learning_config into learning_config.algorithm"
+                )
+            algorithm_block = "".join(
+                f"\n    {key}: {'null' if value is None else value}"
+                for key, value in legacy_values.items()
+            )
+            _warn_once(
+                f"The learning_config fields {sorted(legacy_values)} must now be placed under 'algorithm'. "
+                f"Top-level support is deprecated. Replace them and 'algorithm: {name}' with:\n\n"
+                f"  algorithm:\n    name: {name}{algorithm_block}\n",
                 stacklevel=3,
             )
+            settings = legacy_values
 
-        if isinstance(self.off_policy, dict):
-            # Merging before creating the config so legacy values are also validated
-            self.off_policy = OffPolicyConfig(**(legacy_values | self.off_policy))
-        elif not isinstance(self.off_policy, OffPolicyConfig):
-            raise TypeError("off_policy must be a dict or OffPolicyConfig instance")
-        # Keeping all values from an existing OffPolicyConfig over legacy settings
-        if isinstance(self.on_policy, dict):
-            self.on_policy = OnPolicyConfig(**self.on_policy)
+        if settings is None:
+            self.algorithm_config = self.algorithm
+        else:
+            config_class = ALGORITHM_CONFIGS[name]
+            valid_keys = {f.name for f in fields(config_class)}
+            unknown_keys = settings.keys() - valid_keys
+            if unknown_keys:
+                raise ValueError(
+                    f"Settings {sorted(unknown_keys)} are not used by '{name}'. "
+                    f"Its settings are {sorted(valid_keys)}"
+                )
+            self.algorithm_config = config_class(**settings)
 
-        if self.off_policy.episodes_collecting_initial_experience < 1:
-            logger.warning(
-                "episodes_collecting_initial_experience need to be at least 1 to sample from buffer, got %s. setting to 1",
-                self.off_policy.episodes_collecting_initial_experience,
+        self.algorithm = name
+
+    def _legacy_algorithm_config(self, name):
+        """Returning the algorithm config that a legacy attribute is forwarded to"""
+        algorithm_config = self.__dict__.get("algorithm_config")
+        if not hasattr(algorithm_config, name):
+            raise AttributeError(
+                f"Learning algorithm '{self.__dict__.get('algorithm')}' has no setting '{name}'"
             )
-            self.off_policy.episodes_collecting_initial_experience = 1
+        _warn_once(
+            f"learning_config.{name} is deprecated, use learning_config.algorithm_config.{name}",
+            stacklevel=3,
+        )
+        return algorithm_config
 
-        if self.off_policy.gradient_steps <= 0:
-            raise ValueError(
-                f"gradient_steps need to be positive, got {self.off_policy.gradient_steps}"
-            )
+    def __getattr__(self, name):
+        # Only called if the attribute does not exist, forwarding settings of version 0.7.1
+        if name in LEGACY_ALGORITHM_KEYS:
+            return getattr(self._legacy_algorithm_config(name), name)
+        raise AttributeError(
+            f"'{type(self).__name__}' object has no attribute '{name}'"
+        )
+
+    def __setattr__(self, name, value):
+        if name in LEGACY_ALGORITHM_KEYS:
+            setattr(self._legacy_algorithm_config(name), name, value)
+        else:
+            super().__setattr__(name, value)
+
+
+# Removing the class defaults of the legacy InitVars, so reading them is forwarded by __getattr__
+for _key in LEGACY_ALGORITHM_KEYS:
+    delattr(LearningConfig, _key)
 
 
 class LearningStrategy(BaseStrategy):

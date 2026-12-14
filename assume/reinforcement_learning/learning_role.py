@@ -642,7 +642,9 @@ class Learning(Role):
         decaying = []
         if self.learning_config.learning_rate_schedule:
             decaying.append("learning rate")
-        if self.learning_config.off_policy.action_noise_schedule:
+        if getattr(
+            self.learning_config.algorithm_config, "action_noise_schedule", None
+        ):
             decaying.append("action noise")
         if decaying:
             logger.info(

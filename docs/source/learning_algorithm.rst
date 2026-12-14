@@ -26,7 +26,25 @@ The following table shows the options that can be adjusted and gives a short exp
 
 
 
-**Common parameters** (apply to all algorithms — set directly under ``learning:`` in the config)
+Settings that all algorithms use in the same way are set directly under ``learning_config``.
+Settings that only some algorithms use are set under ``algorithm``, together with the ``name`` of the algorithm:
+
+.. code-block:: yaml
+
+   learning_config:
+     train_freq: 24h
+     gamma: 0.99
+     algorithm:
+       name: matd3
+       batch_size: 256
+       gradient_steps: 24
+
+``algorithm: matd3`` uses the default settings of MATD3. A setting that the chosen algorithm does not use raises an error,
+so to compare algorithms, use one study case per algorithm. Configs of version 0.7.1, with the algorithm settings
+directly under ``learning_config``, still run but raise a ``FutureWarning`` that shows the ``algorithm`` block to use instead.
+Code that reads or sets these settings on ``learning_config`` is forwarded to ``learning_config.algorithm_config``, also with a ``FutureWarning``.
+
+**Common parameters** (set directly under ``learning_config``)
 
  ================================= ==========================================================================================================
   learning config item              description
@@ -39,25 +57,25 @@ The following table shows the options that can be adjusted and gives a short exp
   min_bid_price                     The minimum bid price which limits the action of the actor to this price. Used to constrain the actor's output to a price range. Note: Best practice is to set this parameter as unconstraining as possible. Default is -100.0.
   max_bid_price                     The maximum bid price which limits the action of the actor to this price. Used to constrain the actor's output to a price range. Note: Align this with realistic market constraints. Default is 100.0.
   device                            The device to use for PyTorch computations. Options include "cpu", "cuda", or specific CUDA devices like "cuda:0". Default is "cpu".
-  exploration_noise_std             The standard deviation of the Gaussian noise used as the action during the first episodes_collecting_initial_experience episodes, before the actor is used. Afterwards the exploration noise is noise_sigma, noise_scale and noise_dt. Default is 0.2.
   training_episodes                 The number of training episodes, where one episode is the entire simulation horizon specified in the general config. Default is 100.
   validation_episodes_interval      The interval (in episodes) at which validation episodes are run to evaluate the current policy's performance without training updates. Default is 5.
-  train_freq                        Defines the frequency in time steps at which the actor and critic networks are updated. Accepts time strings like "24h" or "1d". Default is "24h".
-  batch_size                        The batch size of experiences sampled from the buffer for each training update. Default is 128.
+  train_freq                        Defines the frequency in time steps at which the actor and critic networks are updated. For MAPPO, this is also the length of the rollout. Accepts time strings like "24h" or "1d". Default is "24h".
   learning_rate                     The learning rate for the optimizer. Note: Start around 1e-3. Decrease (e.g. 3e-4, 1e-4) if training oscillates or diverges. Default is 0.001.
   learning_rate_schedule            Which learning rate decay schedule to use. Currently only "linear" decay is available. Default is None (constant learning rate).
   early_stopping_steps              The number of validation steps over which the moving average reward is checked for early stopping. If None, early stopping is disabled.
   early_stopping_threshold          The minimum improvement in moving average reward required to avoid early stopping. Default is 0.05.
-  algorithm                         Specifies which reinforcement learning algorithm to use. Options: ``"matd3"`` (Multi-Agent Twin Delayed DDPG, off-policy), ``"maddpg"`` (Multi-Agent DDPG, off-policy), ``"mappo"`` (Multi-Agent PPO, on-policy). Default is ``"matd3"``.
+  algorithm                         The algorithm, either its name or its ``name`` with its settings (see below). Options: ``"matd3"`` (Multi-Agent Twin Delayed DDPG, off-policy), ``"maddpg"`` (Multi-Agent DDPG, off-policy), ``"mappo"`` (Multi-Agent PPO, on-policy). Default is ``"matd3"``.
   gamma                             The discount factor for future rewards (0–1). Higher values weight long-term rewards more. Default is 0.99.
   actor_architecture                The neural network architecture for the actors. Options: ``"mlp"`` (Multi-Layer Perceptron) or ``"lstm"`` (Long Short-Term Memory). Default is ``"mlp"``.
  ================================= ==========================================================================================================
 
-**Off-policy parameters** (apply to ``"matd3"`` and ``"maddpg"`` — set under ``off_policy:`` in the config)
+**MATD3 and MADDPG settings** (set under ``algorithm``)
 
  ========================================= ==========================================================================================================
-  off_policy config item                   description
+  algorithm setting                        description
  ========================================= ==========================================================================================================
+  batch_size                               The number of transitions sampled from the replay buffer per gradient step. Default is 128.
+  exploration_noise_std                    The standard deviation of the Gaussian noise used as the action during the first episodes_collecting_initial_experience episodes, before the actor is used. Afterwards the exploration noise is noise_sigma, noise_scale and noise_dt. Default is 0.2.
   episodes_collecting_initial_experience   The number of episodes at the start during which random actions are chosen instead of using the actor network. Helps populate the replay buffer with diverse experiences. Note: Increase (5–20) for larger environments. Default is 5.
   gradient_steps                           The number of gradient descent steps performed during each training update. Note: For environments with many agents, use fewer gradient steps as other agents' policies are updated simultaneously. Default is 100.
   replay_buffer_size                       The maximum number of transitions stored in the replay buffer. Larger buffers allow for more diverse training samples. Default is 50000.
@@ -71,23 +89,26 @@ The following table shows the options that can be adjusted and gives a short exp
   target_noise_clip                        (MATD3 only) The maximum absolute value for clipping target policy noise. Default is 0.5.
  ========================================= ==========================================================================================================
 
-**On-policy parameters** (apply to ``"mappo"`` — set under ``on_policy:`` in the config)
+**MAPPO settings** (set under ``algorithm``)
 
  ====================== ==========================================================================================================
-  on_policy config item  description
+  algorithm setting      description
  ====================== ==========================================================================================================
+  batch_size             The minibatch size used to split the rollout. Default is 128.
   clip_ratio             The clipping ratio for the PPO surrogate objective. Controls how far the new policy can deviate from the old one in a single update. Default is 0.1.
+  clip_range_vf          The clipping range of the value function update. Default is None (no clipping).
   entropy_coef           Coefficient for the entropy bonus term in the loss. Higher values encourage more exploration. Default is 0.01.
   gae_lambda             Lambda parameter for Generalized Advantage Estimation (GAE). Controls the bias-variance trade-off. Default is 0.95.
   max_grad_norm          Maximum gradient norm for gradient clipping. Default is 0.5.
   vf_coef                Coefficient for the value function loss term. Default is 0.5.
   n_epochs               Number of optimization epochs performed over each rollout batch. Default is 10.
+  action_std_init        The initial standard deviation of the Gaussian policy, which is learned during training. Default is 1.0.
  ====================== ==========================================================================================================
 Note: We advise to not use the setting of a seed in the general config (``seed=null``) when using learning, as it will decrease performance, see https://docs.pytorch.org/docs/stable/notes/randomness.html. Completely reproducible results are not guaranteed across different PyTorch versions, hardware, or CUDA configurations.
 
 .. note::
-   Except for ``episodes_collecting_initial_experience`` (set to at least 1) and ``gradient_steps`` (must be positive),
-   the learning config is currently not validated. Check your values against the ranges given above, as unusual values
+   Except for ``episodes_collecting_initial_experience`` (set to at least 1), ``gradient_steps`` (must be positive)
+   and ``action_std_init`` (must be positive), the values of the learning config are currently not validated. Check your values against the ranges given above, as unusual values
    do not raise an error but can make the training fail silently.
 
 .. _combining_learning_strategies:
@@ -399,7 +420,7 @@ After a complete rollout is collected (determined by the ``train_freq`` paramete
 
 The learning role collects experiences after each environment step by calling the buffer's add function.
 The PPO update is triggered by the recurrent task configured through ``train_freq``. During an update,
-``batch_size`` determines the size of the mini-batches processed over multiple training epochs (specified by ``on_policy.n_epochs``).
+``batch_size`` determines the size of the mini-batches processed over multiple training epochs (specified by ``n_epochs``).
 
 After training is complete, the buffer is reset, and the cycle begins again with the updated policy.
 This ensures that PPO always learns from fresh, on-policy experiences, which is critical for the algorithm's stability and performance.
