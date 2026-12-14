@@ -410,7 +410,6 @@ class PPO(ActorCriticAlgorithm):
                 obs_dim=self.obs_dim,
                 unique_obs_dim=self.unique_obs_dim,
                 float_type=self.float_type,
-                hidden_sizes=self.learning_config.critic_hidden_sizes,
             ).to(self.device)
 
             # Create optimizer

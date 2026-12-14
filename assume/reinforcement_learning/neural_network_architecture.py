@@ -33,7 +33,6 @@ class Critic(nn.Module):
         act_dim: int,
         float_type,
         unique_obs_dim: int,
-        hidden_sizes: list[int] | None = None,
     ):
         super().__init__()
 
@@ -43,22 +42,14 @@ class Critic(nn.Module):
 
         self.float_type = float_type
 
-        # Dynamic Architecture Definition
-        self.hidden_sizes = (
-            list(hidden_sizes)
-            if hidden_sizes is not None
-            else self._get_architecture(n_agents)
-        )
-
-    def _get_architecture(self, n_agents: int) -> list[int]:
-        """Returns hidden layer sizes based on the number of agents."""
+        # Select proper architecture based on `n_agents`
         if n_agents <= 20:
             hidden_sizes = [256, 128]  # Shallow network for small `n_agents`
         elif n_agents <= 50:
             hidden_sizes = [512, 256, 128]  # Medium network
         else:
             hidden_sizes = [1024, 512, 256, 128]  # Deeper network for large `n_agents`
-        return hidden_sizes
+        self.hidden_sizes = hidden_sizes
 
     def _build_q_network(self) -> nn.ModuleList:
         """Dynamically create a Q-network given the chosen hidden layer sizes."""
@@ -98,11 +89,8 @@ class CriticTD3(Critic):
         act_dim: int,
         float_type,
         unique_obs_dim: int,
-        hidden_sizes: list[int] | None = None,
     ):
-        super().__init__(
-            n_agents, obs_dim, act_dim, float_type, unique_obs_dim, hidden_sizes
-        )
+        super().__init__(n_agents, obs_dim, act_dim, float_type, unique_obs_dim)
 
         # First Q-network (Q1)
         self.q1_layers = self._build_q_network()
@@ -158,7 +146,6 @@ class CriticDDPG(Critic):
         act_dim: int,
         float_type: th.dtype,
         unique_obs_dim: int,
-        hidden_sizes: list[int] | None = None,
     ):
         super().__init__(
             n_agents,
@@ -166,7 +153,6 @@ class CriticDDPG(Critic):
             act_dim,
             float_type,
             unique_obs_dim,
-            hidden_sizes,
         )
 
         # Q-network
@@ -202,7 +188,6 @@ class CriticPPO(Critic):
         obs_dim: int,
         float_type,
         unique_obs_dim: int,
-        hidden_sizes: list[int] | None = None,
     ):
         super().__init__(
             n_agents=n_agents,
@@ -210,7 +195,6 @@ class CriticPPO(Critic):
             act_dim=0,
             float_type=float_type,
             unique_obs_dim=unique_obs_dim,
-            hidden_sizes=hidden_sizes,
         )
 
         # V-network

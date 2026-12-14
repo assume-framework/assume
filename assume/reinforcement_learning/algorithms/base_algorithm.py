@@ -833,7 +833,6 @@ class ActorCriticAlgorithm(RLAlgorithm):
                 act_dim=self.act_dim,
                 unique_obs_dim=self.unique_obs_dim,
                 float_type=self.float_type,
-                hidden_sizes=self.learning_config.critic_hidden_sizes,
             ).to(self.device)
 
             if self.uses_target_networks:
@@ -843,7 +842,6 @@ class ActorCriticAlgorithm(RLAlgorithm):
                     act_dim=self.act_dim,
                     unique_obs_dim=self.unique_obs_dim,
                     float_type=self.float_type,
-                    hidden_sizes=self.learning_config.critic_hidden_sizes,
                 ).to(self.device)
 
                 strategy.target_critics.load_state_dict(strategy.critics.state_dict())
