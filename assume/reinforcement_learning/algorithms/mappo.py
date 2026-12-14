@@ -117,7 +117,7 @@ class PPO(ActorCriticAlgorithm):
     uses_target_networks: bool = False
 
     # Note: save_params, save_critic_params, save_actor_params, load_params,
-    # load_critic_params, load_actor_params, initialize_policy are inherited from A2CAlgorithm
+    # load_critic_params, load_actor_params, initialize_policy are inherited from ActorCriticAlgorithm
 
     def get_action(
         self, strategy, obs: th.Tensor

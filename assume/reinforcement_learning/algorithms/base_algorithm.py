@@ -197,9 +197,11 @@ class RLAlgorithm:
             mapping buffer field name to value for whatever extra data this
             algorithm wants cached alongside the action (see
             ``RLAlgorithm.buffer_fields``), or None when there is nothing
-            extra to cache — e.g. off-policy algorithms have no extra
-            per-action data, while PPO/MAPPO return their value estimate
-            and log-prob for later use in ``Learning.add_actions_to_cache``.
+            extra to cache. The caller passes it to
+            ``Learning.add_actions_to_cache`` and ``store_experience`` writes
+            it into the buffer. Off-policy algorithms (DDPG, TD3) return None,
+            PPO returns ``log_probs``, ``latent_actions`` and ``policy_versions``
+            in learning mode and None in evaluation mode.
         """
         raise NotImplementedError(f"{type(self).__name__} must implement get_action()")
 

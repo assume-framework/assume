@@ -353,8 +353,8 @@ class Learning(Role):
             noise (torch.Tensor): The noise to be added.
             extra_data: Extra per-action data returned by
                 ``RLAlgorithm.get_action`` alongside the action, keyed by
-                buffer field name (e.g. PPO/MAPPO's value estimate, log-prob,
-                and done flag for GAE). None for algorithms with nothing
+                buffer field name (e.g. PPO's ``log_probs``, ``latent_actions``
+                and ``policy_versions``). None for algorithms with nothing
                 extra to cache at action time.
 
         """

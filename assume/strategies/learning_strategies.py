@@ -269,14 +269,17 @@ class TorchLearningStrategy(LearningStrategy):
         torch.Tensor
             Noise component which is already added to actions for exploration, if applicable.
         dict | None
-            Extra per-action data to cache (e.g. PPO/MAPPO's value estimate
-            and log-prob), or None if the algorithm has nothing extra to cache.
+            Extra per-action data to cache (e.g. PPO's log-prob, pre-squashing
+            action and policy version), or None if the algorithm has nothing
+            extra to cache.
 
         Notes
         -----
         In learning mode, actions incorporate noise for exploration. Initial exploration relies
         solely on noise to cover the action space broadly.
-        For PPO, `extra_data` carries the log_prob and value estimate for later use.
+        For PPO, `extra_data` carries ``log_probs``, ``latent_actions`` and ``policy_versions``,
+        which ``PPO.store_experience`` writes into the rollout buffer. The value estimate is
+        not part of it, PPO computes it centrally when storing the experience.
         """
         if self.learning_mode or self.evaluation_mode:
             return self.learning_role.rl_algorithm.get_action(self, next_observation)
