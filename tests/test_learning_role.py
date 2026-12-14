@@ -6,6 +6,7 @@ from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 
 try:
@@ -160,6 +161,89 @@ def test_off_policy_buffer_is_retained_between_episodes(learning_role):
 
     assert inter_episodic_data["buffer"] is buffer
     buffer.reset.assert_not_called()
+
+
+def _new_training_episode_role():
+    """Create a fresh learning role, as ``setup_world`` does for every training episode."""
+    config = {
+        "foresight": 1,
+        "act_dim": 2,
+        "unique_obs_dim": 0,
+        "learning_config": LearningConfig(
+            train_freq="1h",
+            algorithm="matd3",
+            actor_architecture="mlp",
+            learning_mode=True,
+            evaluation_mode=False,
+            training_episodes=3,
+            continue_learning=False,
+            trained_policies_save_path=None,
+            off_policy=OffPolicyConfig(
+                episodes_collecting_initial_experience=1,
+                replay_buffer_size=10,
+            ),
+        ),
+    }
+    role = Learning(config["learning_config"], start=start, end=end)
+    role.rl_strats["unit_1"] = LearningStrategy(**config, learning_role=role)
+    return role
+
+
+def _random_transitions(algorithm, n_steps, rng):
+    n_units = len(algorithm.learning_role.rl_strats)
+    return (
+        rng.random((n_steps, n_units, algorithm.obs_dim)),
+        rng.random((n_steps, n_units, algorithm.act_dim)),
+        rng.random((n_steps, n_units, 1)),
+    )
+
+
+@pytest.mark.require_learning
+def test_off_policy_replay_buffer_is_carried_into_next_episode():
+    """Follow ``run_learning``: the replay buffer is created once and every new
+    episode, with its new learning role and algorithm, keeps filling it."""
+    rng = np.random.default_rng(0)
+
+    # episode 1: run_learning creates the buffer once, before the first episode
+    role_1 = _new_training_episode_role()
+    role_1.initialize_policy()
+    buffer = role_1.rl_algorithm.create_buffer(time_step="1h")
+    role_1.load_inter_episodic_data(
+        {
+            "buffer": buffer,
+            "actors_and_critics": None,
+            "max_eval": {},
+            "all_eval": {},
+            "avg_all_eval": [],
+            "episodes_done": 0,
+            "eval_episodes_done": 0,
+        }
+    )
+    obs_1, actions_1, rewards_1 = _random_transitions(role_1.rl_algorithm, 4, rng)
+    role_1.rl_algorithm.buffer.add(obs_1, actions_1, rewards_1)
+
+    inter_episodic_data = role_1.get_inter_episodic_data()
+    inter_episodic_data["episodes_done"] = 1
+
+    # episode 2: a new learning role and algorithm get the stored data
+    role_2 = _new_training_episode_role()
+    role_2.load_inter_episodic_data(inter_episodic_data)
+
+    carried = role_2.rl_algorithm.buffer
+    assert role_2.rl_algorithm is not role_1.rl_algorithm
+    assert carried is buffer
+    assert carried.size() == 4
+    np.testing.assert_allclose(carried.observations[:4], obs_1, rtol=1e-6)
+    np.testing.assert_allclose(carried.actions[:4], actions_1, rtol=1e-6)
+    np.testing.assert_allclose(carried.rewards[:4], rewards_1[..., 0], rtol=1e-6)
+
+    # new experience is appended after the carried one instead of overwriting it
+    obs_2, actions_2, rewards_2 = _random_transitions(role_2.rl_algorithm, 2, rng)
+    carried.add(obs_2, actions_2, rewards_2)
+
+    assert carried.size() == 6
+    np.testing.assert_allclose(carried.observations[:4], obs_1, rtol=1e-6)
+    np.testing.assert_allclose(carried.observations[4:6], obs_2, rtol=1e-6)
 
 
 @pytest.mark.require_learning
