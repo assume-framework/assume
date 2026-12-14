@@ -13,7 +13,7 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 
-from assume.common.base import LearningConfig, OnPolicyConfig
+from assume.common.base import LearningConfig
 
 try:
     import torch as th
@@ -51,7 +51,6 @@ def base_learning_config() -> dict:
         "obs_dim": foresight * num_timeseries_obs_dim + unique_obs_dim,
         "learning_config": LearningConfig(
             train_freq="1h",
-            algorithm="mappo",
             actor_architecture="mlp",
             learning_mode=True,
             evaluation_mode=False,
@@ -61,17 +60,18 @@ def base_learning_config() -> dict:
             early_stopping_steps=10,
             early_stopping_threshold=0.05,
             learning_rate=1e-4,
-            batch_size=10,
             gamma=0.99,
-            on_policy=OnPolicyConfig(
-                clip_ratio=0.2,
-                clip_range_vf=0.15,
-                entropy_coef=0.01,
-                gae_lambda=0.95,
-                max_grad_norm=0.5,
-                vf_coef=0.5,
-                n_epochs=2,
-            ),
+            algorithm={
+                "name": "mappo",
+                "batch_size": 10,
+                "clip_ratio": 0.2,
+                "clip_range_vf": 0.15,
+                "entropy_coef": 0.01,
+                "gae_lambda": 0.95,
+                "max_grad_norm": 0.5,
+                "vf_coef": 0.5,
+                "n_epochs": 2,
+            },
         ),
     }
 
@@ -593,7 +593,7 @@ def test_mappo_uses_configured_initial_std_and_restores_learned_std(
 ):
     learn = learning_role_n
     learn.learning_config.actor_architecture = architecture
-    learn.learning_config.on_policy.action_std_init = 0.2
+    learn.learning_config.algorithm_config.action_std_init = 0.2
     learn.initialize_policy()
 
     for strategy in learn.rl_strats.values():
@@ -605,7 +605,7 @@ def test_mappo_uses_configured_initial_std_and_restores_learned_std(
             strategy.actor.log_std.fill_(np.log(0.35))
 
     learn.rl_algorithm.save_params(str(tmp_path))
-    learn.learning_config.on_policy.action_std_init = 0.1
+    learn.learning_config.algorithm_config.action_std_init = 0.1
     learn.initialize_policy()
     learn.rl_algorithm.load_params(str(tmp_path))
     for strategy in learn.rl_strats.values():

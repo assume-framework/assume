@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 try:
-    from assume.common.base import LearningConfig, OffPolicyConfig
+    from assume.common.base import LearningConfig
     from assume.common.utils import datetime2timestamp
     from assume.reinforcement_learning.learning_role import (
         Learning,
@@ -36,7 +36,7 @@ def test_learning_init():
         "unique_obs_dim": 0,
         "learning_config": LearningConfig(
             train_freq="1h",
-            algorithm="matd3",
+            algorithm={"name": "matd3", "episodes_collecting_initial_experience": 1},
             actor_architecture="mlp",
             learning_mode=True,
             evaluation_mode=False,
@@ -45,9 +45,6 @@ def test_learning_init():
             trained_policies_save_path=None,
             early_stopping_steps=10,
             early_stopping_threshold=0.05,
-            off_policy=OffPolicyConfig(
-                episodes_collecting_initial_experience=1,
-            ),
         ),
     }
 
@@ -92,7 +89,7 @@ async def learning_role():
         "unique_obs_dim": 0,
         "learning_config": LearningConfig(
             train_freq="1h",
-            algorithm="matd3",
+            algorithm={"name": "matd3", "episodes_collecting_initial_experience": 1},
             actor_architecture="mlp",
             learning_mode=True,
             evaluation_mode=True,  # evaluation mode to skip buffer/policy update
@@ -101,9 +98,6 @@ async def learning_role():
             trained_policies_save_path=None,
             early_stopping_steps=10,
             early_stopping_threshold=0.05,
-            off_policy=OffPolicyConfig(
-                episodes_collecting_initial_experience=1,
-            ),
         ),
     }
 
@@ -173,17 +167,17 @@ def _new_training_episode_role():
         "unique_obs_dim": 0,
         "learning_config": LearningConfig(
             train_freq="1h",
-            algorithm="matd3",
+            algorithm={
+                "name": "matd3",
+                "episodes_collecting_initial_experience": 1,
+                "replay_buffer_size": 10,
+            },
             actor_architecture="mlp",
             learning_mode=True,
             evaluation_mode=False,
             training_episodes=3,
             continue_learning=False,
             trained_policies_save_path=None,
-            off_policy=OffPolicyConfig(
-                episodes_collecting_initial_experience=1,
-                replay_buffer_size=10,
-            ),
         ),
     }
     role = Learning(config["learning_config"], start=start, end=end)
@@ -521,12 +515,11 @@ def _make_learning_for_eval(early_stopping_steps=2, early_stopping_threshold=0.0
     learn = Learning(
         LearningConfig(
             train_freq="1h",
-            algorithm="matd3",
+            algorithm={"name": "matd3", "episodes_collecting_initial_experience": 1},
             actor_architecture="mlp",
             learning_mode=True,
             evaluation_mode=False,
             training_episodes=3,
-            episodes_collecting_initial_experience=1,
             continue_learning=False,
             trained_policies_save_path="saved",
             early_stopping_steps=early_stopping_steps,
@@ -593,13 +586,15 @@ def test_load_inter_episodic_data_applies_noise_decay():
     learn = Learning(
         LearningConfig(
             train_freq="1h",
-            algorithm="matd3",
+            algorithm={
+                "name": "matd3",
+                "episodes_collecting_initial_experience": 1,
+                "action_noise_schedule": "linear",
+                "noise_dt": 1,
+            },
             actor_architecture="mlp",
             learning_mode=True,
             training_episodes=5,
-            episodes_collecting_initial_experience=1,
-            action_noise_schedule="linear",
-            noise_dt=1,
         ),
         start=start,
         end=end,

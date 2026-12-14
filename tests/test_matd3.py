@@ -8,7 +8,7 @@ from datetime import datetime
 
 import pytest
 
-from assume.common.base import LearningConfig, OffPolicyConfig
+from assume.common.base import LearningConfig
 
 try:
     import torch as th
@@ -40,7 +40,6 @@ def base_learning_config() -> dict:
         "obs_dim": foresight * num_timeseries_obs_dim + unique_obs_dim,
         "learning_config": LearningConfig(
             train_freq="1h",
-            algorithm="matd3",
             actor_architecture="mlp",
             learning_mode=True,
             evaluation_mode=False,
@@ -50,16 +49,17 @@ def base_learning_config() -> dict:
             early_stopping_steps=10,
             early_stopping_threshold=0.05,
             learning_rate=1e-4,
-            batch_size=100,
             gamma=0.99,
-            off_policy=OffPolicyConfig(
-                episodes_collecting_initial_experience=0,
-                gradient_steps=1,
-                tau=0.005,
-                policy_delay=2,
-                target_policy_noise=0.2,
-                target_noise_clip=0.5,
-            ),
+            algorithm={
+                "name": "matd3",
+                "batch_size": 100,
+                "episodes_collecting_initial_experience": 0,
+                "gradient_steps": 1,
+                "tau": 0.005,
+                "policy_delay": 2,
+                "target_policy_noise": 0.2,
+                "target_noise_clip": 0.5,
+            },
         ),
     }
 
