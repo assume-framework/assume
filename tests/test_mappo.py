@@ -237,14 +237,23 @@ def test_mappo_clears_rollout_between_episodes(learning_role_n):
 
 
 @pytest.mark.require_learning
-def test_mappo_orders_units_independently_of_registration(learning_role_n):
+def test_mappo_saves_registration_order_as_u_id_order(learning_role_n, tmp_path):
+    """MAPPO uses the registration order of rl_strats, like MATD3 and MADDPG.
+
+    ``u_id_order.json`` tells ``load_critic_params`` the critic input layout, so it
+    must be the order the rollout buffer uses (see
+    ``test_mappo_buffer_storage_uses_rl_strats_order``), also when it is not sorted.
+    """
     items = list(learning_role_n.rl_strats.items())
     learning_role_n.rl_strats = dict(reversed(items))
     learning_role_n.initialize_policy()
+    registration_order = list(learning_role_n.rl_strats)
+    assert registration_order != sorted(registration_order)
 
-    assert learning_role_n.rl_algorithm._ordered_unit_ids() == sorted(
-        learning_role_n.rl_strats
-    )
+    learning_role_n.rl_algorithm.save_params(directory=str(tmp_path))
+
+    with open(tmp_path / "critics" / "u_id_order.json") as f:
+        assert json.load(f)["u_id_order"] == registration_order
 
 
 def test_mappo_gradient_steps_accumulate_across_updates(learning_role_n):
@@ -710,11 +719,12 @@ def test_mappo_initialize_policy_all_dimensions_match(base_learning_config):
 
 @pytest.mark.require_learning
 def test_mappo_buffer_storage_uses_rl_strats_order(base_learning_config):
-    """The rollout buffer and the policy update use the same unit order.
+    """The rollout buffer follows the registration order of rl_strats.
 
-    Both paths order agents by sorted unit id. Insertion order is not stable
-    across runs, and ``pp_10`` sorts before ``pp_6``, so the shared order has
-    to be the sorted one.
+    Units register as ``pp_6`` ... ``pp_10``, sorted ``pp_10`` would come first.
+    Every row of the buffer, including the value of the critic evaluated for it,
+    has to follow the registration order, which ``save_critic_params`` also
+    writes to ``u_id_order.json``.
     """
     import asyncio
 
@@ -797,6 +807,13 @@ def test_mappo_buffer_storage_uses_rl_strats_order(base_learning_config):
     learn.update_steps = 0
     learn.rl_algorithm.update_policy = lambda: None
 
+    # every critic returns its unit's marker, so the stored values show which
+    # critic was evaluated for which buffer row
+    for i, unit_id in enumerate(insertion_order):
+        learn.rl_strats[unit_id].critics = lambda obs, marker=float(i + 1): th.full(
+            (1, 1), marker
+        )
+
     asyncio.run(learn._store_to_buffer_and_update_sync(cache, learn.device))
 
     buf = learn.rl_algorithm.buffer
@@ -807,26 +824,27 @@ def test_mappo_buffer_storage_uses_rl_strats_order(base_learning_config):
     stored_actions = buf.actions[0]
     stored_rewards = buf.rewards[0]
     stored_log_probs = buf.log_probs[0]
+    stored_values = buf.values[0]
 
-    expected_order = learn.rl_algorithm._ordered_unit_ids()
-    marker_by_unit = {
-        unit_id: float(i + 1) for i, unit_id in enumerate(insertion_order)
-    }
-    for i, unit_id in enumerate(expected_order):
-        expected = marker_by_unit[unit_id]
+    for i, unit_id in enumerate(insertion_order):
+        expected = float(i + 1)
         assert np.allclose(stored_obs[i], expected), (
-            f"row {i} of buffer.observations should match sorted "
+            f"row {i} of buffer.observations should match registration-order "
             f"agent {unit_id} (value {expected}); got {stored_obs[i]}"
         )
         assert np.allclose(stored_actions[i], expected), (
-            f"row {i} of buffer.actions should match sorted "
+            f"row {i} of buffer.actions should match registration-order "
             f"agent {unit_id} (value {expected}); got {stored_actions[i]}"
         )
         assert np.allclose(stored_rewards[i], expected), (
-            f"row {i} of buffer.rewards should match sorted "
+            f"row {i} of buffer.rewards should match registration-order "
             f"agent {unit_id} (value {expected}); got {stored_rewards[i]}"
         )
         assert np.allclose(stored_log_probs[i], -expected), (
-            f"row {i} of buffer.log_probs should match sorted "
+            f"row {i} of buffer.log_probs should match registration-order "
             f"agent {unit_id} (value {-expected}); got {stored_log_probs[i]}"
+        )
+        assert np.allclose(stored_values[i], expected), (
+            f"row {i} of buffer.values should come from the critic of "
+            f"agent {unit_id} (value {expected}); got {stored_values[i]}"
         )

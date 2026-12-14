@@ -187,17 +187,6 @@ class PPO(ActorCriticAlgorithm):
             gae_lambda=self.learning_config.on_policy.gae_lambda,
         )
 
-    def _ordered_unit_ids(self) -> list:
-        """Return unit ids in a stable order for centralized critic inputs."""
-        return sorted(self.learning_role.rl_strats)
-
-    def _ordered_strategies(self) -> list:
-        """Return strategies in the same order as ``_ordered_unit_ids``."""
-        return [
-            self.learning_role.rl_strats[unit_id]
-            for unit_id in self._ordered_unit_ids()
-        ]
-
     def _centralized_values(self, obs: np.ndarray) -> np.ndarray:
         """Evaluate every agent's centralized critic on one joint observation.
 
@@ -206,9 +195,10 @@ class PPO(ActorCriticAlgorithm):
                 shape (n_agents, obs_dim).
 
         Returns:
-            Value estimate per agent, shape (n_agents,), in sorted unit-id order.
+            Value estimate per agent, shape (n_agents,), in the order of
+            ``learning_role.rl_strats``.
         """
-        strategies = self._ordered_strategies()
+        strategies = list(self.learning_role.rl_strats.values())
         values = np.zeros(len(strategies))
 
         # agent-specific slice of every agent's observation
@@ -239,7 +229,7 @@ class PPO(ActorCriticAlgorithm):
         version are excluded from training, their rewards are still logged by
         the learning role. This keeps the rollout under one unchanged policy.
         """
-        unit_id_order = self._ordered_unit_ids()
+        unit_id_order = list(self.learning_role.rl_strats.keys())
         self.buffer.ensure_capacity(self.buffer.pos + len(cache["obs"]))
 
         for timestamp in sorted(cache["obs"].keys()):
@@ -470,8 +460,8 @@ class PPO(ActorCriticAlgorithm):
         """
         logger.debug("Updating Policy (PPO)")
 
-        # Keeping strategy order aligned with rollout-buffer column order.
-        strategies = self._ordered_strategies()
+        # Rollout-buffer columns follow the order of rl_strats, as in store_experience
+        strategies = list(self.learning_role.rl_strats.values())
         n_rl_agents = len(strategies)
 
         # Getting the buffer, this will be a RolloutBuffer for on-policy algorithms.
