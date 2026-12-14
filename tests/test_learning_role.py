@@ -476,7 +476,8 @@ def test_load_inter_episodic_data_applies_noise_decay():
         start=start,
         end=end,
     )
-    learn.rl_algorithm = MagicMock()
+    # keep the real algorithm, it owns the noise schedule and the progress calculation
+    learn.initialize_policy = MagicMock()
     # strategies of a new episode start with the initial noise_dt
     strategy = MagicMock()
     strategy.action_noise = NormalActionNoise(action_dimension=2, dt=1)
