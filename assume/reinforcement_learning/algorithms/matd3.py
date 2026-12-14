@@ -77,7 +77,7 @@ class TD3(DDPG):
                 }
                 for u_id in self.learning_role.rl_strats.keys()
             }
-            for _ in range(self.learning_config.off_policy.gradient_steps)
+            for _ in range(self.algorithm_config.gradient_steps)
         ]
 
         # update noise decay and learning rate
@@ -100,10 +100,10 @@ class TD3(DDPG):
             )
             strategy.action_noise.update_noise_decay(updated_noise_decay)
 
-        for step in range(self.learning_config.off_policy.gradient_steps):
+        for step in range(self.algorithm_config.gradient_steps):
             self.n_updates += 1
 
-            transitions = self.buffer.sample(self.learning_config.batch_size)
+            transitions = self.buffer.sample(self.algorithm_config.batch_size)
             states, actions, next_states, rewards = (
                 transitions.observations,
                 transitions.actions,
@@ -114,12 +114,11 @@ class TD3(DDPG):
             with th.no_grad():
                 # Select action according to policy and add clipped noise
                 noise = (
-                    th.randn_like(actions)
-                    * self.learning_config.off_policy.target_policy_noise
+                    th.randn_like(actions) * self.algorithm_config.target_policy_noise
                 )
                 noise = noise.clamp(
-                    -self.learning_config.off_policy.target_noise_clip,
-                    self.learning_config.off_policy.target_noise_clip,
+                    -self.algorithm_config.target_noise_clip,
+                    self.algorithm_config.target_noise_clip,
                 )
 
                 # Select next actions for all agents
@@ -137,15 +136,15 @@ class TD3(DDPG):
                 next_actions = next_actions.transpose(0, 1).contiguous()
                 next_actions = next_actions.view(-1, n_rl_agents * self.act_dim)
 
-            all_actions = actions.view(self.learning_config.batch_size, -1)
+            all_actions = actions.view(self.algorithm_config.batch_size, -1)
 
             # Precompute unique observation parts for all agents
             unique_obs_from_others = states[
                 :, :, self.obs_dim - self.unique_obs_dim :
-            ].reshape(self.learning_config.batch_size, n_rl_agents, -1)
+            ].reshape(self.algorithm_config.batch_size, n_rl_agents, -1)
             next_unique_obs_from_others = next_states[
                 :, :, self.obs_dim - self.unique_obs_dim :
-            ].reshape(self.learning_config.batch_size, n_rl_agents, -1)
+            ].reshape(self.algorithm_config.batch_size, n_rl_agents, -1)
 
             #####################################################################
             # CRITIC UPDATE: Accumulate losses for all agents, then backprop once
@@ -178,18 +177,18 @@ class TD3(DDPG):
                 # Construct final state representations
                 all_states = th.cat(
                     (
-                        states[:, i, :].reshape(self.learning_config.batch_size, -1),
-                        other_unique_obs.reshape(self.learning_config.batch_size, -1),
+                        states[:, i, :].reshape(self.algorithm_config.batch_size, -1),
+                        other_unique_obs.reshape(self.algorithm_config.batch_size, -1),
                     ),
                     dim=1,
                 )
                 all_next_states = th.cat(
                     (
                         next_states[:, i, :].reshape(
-                            self.learning_config.batch_size, -1
+                            self.algorithm_config.batch_size, -1
                         ),
                         other_next_unique_obs.reshape(
-                            self.learning_config.batch_size, -1
+                            self.algorithm_config.batch_size, -1
                         ),
                     ),
                     dim=1,
@@ -249,7 +248,7 @@ class TD3(DDPG):
             ######################################################################
             # ACTOR UPDATE (DELAYED): Accumulate losses for all agents in one pass
             ######################################################################
-            if self.n_updates % self.learning_config.off_policy.policy_delay == 0:
+            if self.n_updates % self.algorithm_config.policy_delay == 0:
                 # Zero-grad for all actors first
                 for strategy in strategies:
                     strategy.actor.optimizer.zero_grad(set_to_none=True)
@@ -275,9 +274,9 @@ class TD3(DDPG):
                     )
                     all_states_i = th.cat(
                         (
-                            state_i.reshape(self.learning_config.batch_size, -1),
+                            state_i.reshape(self.algorithm_config.batch_size, -1),
                             other_unique_obs.reshape(
-                                self.learning_config.batch_size, -1
+                                self.algorithm_config.batch_size, -1
                             ),
                         ),
                         dim=1,
@@ -289,7 +288,7 @@ class TD3(DDPG):
 
                     # Flatten again for the critic
                     all_actions_clone = all_actions_clone.view(
-                        self.learning_config.batch_size, -1
+                        self.algorithm_config.batch_size, -1
                     )
 
                     # Calculate actor loss (negative Q1 of the updated action)
@@ -352,12 +351,12 @@ class TD3(DDPG):
                 polyak_update(
                     all_critic_params,
                     all_target_critic_params,
-                    self.learning_config.off_policy.tau,
+                    self.algorithm_config.tau,
                 )
                 polyak_update(
                     all_actor_params,
                     all_target_actor_params,
-                    self.learning_config.off_policy.tau,
+                    self.algorithm_config.tau,
                 )
 
         self.learning_role.write_rl_grad_params_to_output(learning_rate, unit_params)
