@@ -143,11 +143,16 @@ def add_redispatch_storages(
 
     capacity = column("capacity", 0.0)
     max_soc = column("max_soc", 1.0)
-
+    storage_carriers = storages.get(
+        "technology", pd.Series("storage", index=storages.index)
+    ).fillna("storage")
+    network.add("Carrier", storage_carriers.unique())
     network.add(
         "StorageUnit",
         name=storages.index,
         bus=storages["node"],  # bus to which the storage is connected to
+        # technology as carrier, e.g. to decide later which storages may take part
+        carrier=storage_carriers,
         p_nom=p_nom,
         # closed until a bid opens it in the redispatch clearing
         p_max_pu=0.0,
