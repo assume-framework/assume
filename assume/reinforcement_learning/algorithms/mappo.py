@@ -56,26 +56,11 @@ class PPO(ActorCriticAlgorithm):
         "policy_versions",
     )
 
-    def __init__(
-        self,
-        learning_role,
-        clip_range=None,
-        clip_range_vf=None,
-        n_epochs=None,
-        entropy_coef=None,
-        vf_coef=None,
-        max_grad_norm=None,
-    ):
-        """Initialize PPO algorithm with specific hyperparameters.
+    def __init__(self, learning_role):
+        """Initialize PPO algorithm with the hyperparameters of the learning config.
 
         Args:
             learning_role: The primary learning role object.
-            clip_range: The epsilon parameter for PPO policy clipping.
-            clip_range_vf: The epsilon parameter for value function clipping.
-            n_epochs: Number of optimization epochs per rollout.
-            entropy_coef: Coefficient for entropy term in loss.
-            vf_coef: Coefficient for value function term in loss.
-            max_grad_norm: Maximum gradient norm for clipping.
         """
         super().__init__(learning_role)
 
@@ -86,25 +71,12 @@ class PPO(ActorCriticAlgorithm):
         config = self.learning_config
         on_policy_config = config.algorithm_config
 
-        # Using on-policy config unless explicitly overridden via constructor args.
-        self.clip_range = (
-            clip_range if clip_range is not None else on_policy_config.clip_ratio
-        )
-        self.clip_range_vf = (
-            clip_range_vf
-            if clip_range_vf is not None
-            else on_policy_config.clip_range_vf
-        )
-        self.n_epochs = n_epochs if n_epochs is not None else on_policy_config.n_epochs
-        self.entropy_coef = (
-            entropy_coef if entropy_coef is not None else on_policy_config.entropy_coef
-        )
-        self.vf_coef = vf_coef if vf_coef is not None else on_policy_config.vf_coef
-        self.max_grad_norm = (
-            max_grad_norm
-            if max_grad_norm is not None
-            else on_policy_config.max_grad_norm
-        )
+        self.clip_range = on_policy_config.clip_ratio
+        self.clip_range_vf = on_policy_config.clip_range_vf
+        self.n_epochs = on_policy_config.n_epochs
+        self.entropy_coef = on_policy_config.entropy_coef
+        self.vf_coef = on_policy_config.vf_coef
+        self.max_grad_norm = on_policy_config.max_grad_norm
 
         # Update counter
         self.n_updates = 0
