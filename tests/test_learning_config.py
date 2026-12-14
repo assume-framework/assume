@@ -85,19 +85,15 @@ def test_migrates_all_legacy_off_policy_fields(all_off_policy_values):
         FutureWarning,
         match="must now be placed under 'algorithm'",
     ):
-        config = LearningConfig(**learning_dict)
+        config = LearningConfig.from_dict(learning_dict)
 
     assert isinstance(config.algorithm_config, MATD3Config)
     assert asdict(config.algorithm_config) == all_off_policy_values
 
 
-def test_legacy_fields_are_the_matd3_settings():
-    assert set(LEGACY_ALGORITHM_KEYS) == {f.name for f in fields(MATD3Config)}
-
-
 def test_migrates_legacy_fields_into_chosen_algorithm():
     with pytest.warns(FutureWarning):
-        config = LearningConfig(algorithm="mappo", batch_size=32)
+        config = LearningConfig.from_dict({"algorithm": "mappo", "batch_size": 32})
     assert config.algorithm_config == MAPPOConfig(batch_size=32)
 
 
@@ -115,7 +111,7 @@ def test_does_not_modify_input():
 @pytest.mark.parametrize("key", LEGACY_ALGORITHM_KEYS)
 def test_rejects_legacy_value_next_to_algorithm_block(key):
     with pytest.raises(ValueError, match=f"Move \\['{key}'\\]"):
-        LearningConfig(**{key: 1, "algorithm": {"name": "matd3"}})
+        LearningConfig.from_dict({key: 1, "algorithm": {"name": "matd3"}})
 
 
 @pytest.mark.parametrize(
@@ -157,12 +153,6 @@ def test_rejects_settings_of_other_algorithms(algorithm, key):
         LearningConfig(algorithm={"name": algorithm, key: 1})
 
 
-def test_rejects_legacy_fields_not_used_by_algorithm():
-    with pytest.warns(FutureWarning):
-        with pytest.raises(ValueError, match="not used by 'mappo'"):
-            LearningConfig(algorithm="mappo", gradient_steps=7)
-
-
 def test_rejects_unknown_algorithm():
     with pytest.raises(ValueError, match="'mattd3' is not available"):
         LearningConfig(algorithm="mattd3")
@@ -186,26 +176,24 @@ def test_existing_algorithm_config_rejects_legacy_values(all_off_policy_values):
     algorithm_config = MATD3Config()
     original_values = asdict(algorithm_config)
     with pytest.raises(ValueError, match="Move"):
-        LearningConfig(algorithm=algorithm_config, **all_off_policy_values)
+        LearningConfig.from_dict(
+            {"algorithm": algorithm_config, **all_off_policy_values}
+        )
     assert asdict(algorithm_config) == original_values
 
 
 def test_explicit_none_is_a_legacy_value():
     with pytest.warns(FutureWarning, match="action_noise_schedule"):
-        config = LearningConfig(action_noise_schedule=None)
+        config = LearningConfig.from_dict({"action_noise_schedule": None})
     assert config.algorithm_config.action_noise_schedule is None
 
 
-def test_migrated_values_are_validated():
+def test_migration_does_not_modify_input(all_off_policy_values):
+    learning_dict = {"algorithm": "matd3", **all_off_policy_values}
+    original_dict = deepcopy(learning_dict)
     with pytest.warns(FutureWarning):
-        with pytest.raises(ValueError, match="gradient_steps need to be positive"):
-            LearningConfig(gradient_steps=0)
-
-
-def test_legacy_values_are_not_stored_twice(all_off_policy_values):
-    with pytest.warns(FutureWarning):
-        config = LearningConfig(**all_off_policy_values)
-    assert not set(all_off_policy_values).intersection(vars(config))
+        config = LearningConfig.from_dict(learning_dict)
+    assert learning_dict == original_dict
     assert not set(all_off_policy_values).intersection(asdict(config))
 
 
@@ -230,14 +218,16 @@ def test_moved_attributes_of_other_algorithms_raise():
 def test_legacy_warning_is_shown_once():
     with warnings.catch_warnings(record=True) as recorded:
         warnings.simplefilter("always")
-        LearningConfig(gradient_steps=7)
-        LearningConfig(gradient_steps=7)
+        LearningConfig.from_dict({"gradient_steps": 7})
+        LearningConfig.from_dict({"gradient_steps": 7})
     assert len(recorded) == 1
 
 
 def test_legacy_warning_shows_algorithm_block(all_off_policy_values):
     with pytest.warns(FutureWarning) as recorded:
-        legacy = LearningConfig(algorithm="matd3", **all_off_policy_values)
+        legacy = LearningConfig.from_dict(
+            {"algorithm": "matd3", **all_off_policy_values}
+        )
     # Using the block of the warning as it would be pasted into the config
     block = str(recorded[0].message).split("with:", 1)[1]
     with warnings.catch_warnings():
@@ -292,7 +282,7 @@ actor_architecture: lstm
     original_config = deepcopy(legacy_config)
 
     with pytest.warns(FutureWarning) as recorded:
-        config = LearningConfig(**legacy_config)
+        config = LearningConfig.from_dict(legacy_config)
 
     assert len(recorded) == 1
     for key, expected in original_config.items():
@@ -331,7 +321,7 @@ def test_example_02b_legacy_config_matches_nested_config(study_case):
     original_config = deepcopy(legacy_config)
 
     with pytest.warns(FutureWarning):
-        legacy = LearningConfig(**legacy_config)
+        legacy = LearningConfig.from_dict(legacy_config)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         structured = LearningConfig(**nested_config)

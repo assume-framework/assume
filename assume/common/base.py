@@ -6,7 +6,7 @@ import logging
 import math
 import warnings
 from collections import defaultdict
-from dataclasses import InitVar, dataclass, field, fields
+from dataclasses import dataclass, field, fields
 from datetime import datetime, timedelta
 
 import numpy as np
@@ -1251,22 +1251,8 @@ ALGORITHM_CONFIGS = {
     for config_class in (MATD3Config, MADDPGConfig, MAPPOConfig)
 }
 
-# Top-level learning_config fields of version 0.7.1 that are now algorithm settings
-LEGACY_ALGORITHM_KEYS = (
-    "episodes_collecting_initial_experience",
-    "gradient_steps",
-    "noise_sigma",
-    "noise_scale",
-    "noise_dt",
-    "action_noise_schedule",
-    "tau",
-    "policy_delay",
-    "target_policy_noise",
-    "target_noise_clip",
-    "replay_buffer_size",
-    "exploration_noise_std",
-    "batch_size",
-)
+# Top-level learning_config fields up to version 0.7.1 that are now algorithm settings
+LEGACY_ALGORITHM_KEYS = tuple(f.name for f in fields(MATD3Config))
 
 # Deprecation messages already shown, as a new LearningConfig is created in every episode
 _shown_deprecations = set()
@@ -1276,13 +1262,6 @@ def _warn_once(message: str, stacklevel: int) -> None:
     if message not in _shown_deprecations:
         _shown_deprecations.add(message)
         warnings.warn(message, FutureWarning, stacklevel=stacklevel + 1)
-
-
-class _Unset:
-    """Distinguishing missing legacy arguments from an explicitly supplied None"""
-
-
-_UNSET = _Unset()
 
 
 @dataclass
@@ -1337,8 +1316,7 @@ class LearningConfig:
             "mlp" (Multi-Layer Perceptron) and "lstm" (Long Short-Term Memory). Default is "mlp".
         seed (int | None): Seed for rollout sampling. Replay sampling uses the global NumPy stream, which the study-case seed already sets. Copied from the study-case seed when omitted. Default is None.
 
-    The top-level keys of version 0.7.1 that are now algorithm settings (see LEGACY_ALGORITHM_KEYS) are
-    still accepted together with an algorithm name, but deprecated.
+    Configs up to version 0.7.1 with the algorithm settings at the top level are converted by from_dict.
     """
 
     learning_mode: bool = False
@@ -1366,57 +1344,48 @@ class LearningConfig:
 
     algorithm_config: AlgorithmConfig = field(init=False)
 
-    # Accepting legacy settings during initialization without storing them twice
-    episodes_collecting_initial_experience: InitVar[int | _Unset] = _UNSET
-    gradient_steps: InitVar[int | _Unset] = _UNSET
-    noise_sigma: InitVar[float | _Unset] = _UNSET
-    noise_scale: InitVar[int | _Unset] = _UNSET
-    noise_dt: InitVar[int | _Unset] = _UNSET
-    action_noise_schedule: InitVar[str | None | _Unset] = _UNSET
-    tau: InitVar[float | _Unset] = _UNSET
-    policy_delay: InitVar[int | _Unset] = _UNSET
-    target_policy_noise: InitVar[float | _Unset] = _UNSET
-    target_noise_clip: InitVar[float | _Unset] = _UNSET
-    replay_buffer_size: InitVar[int | _Unset] = _UNSET
-    exploration_noise_std: InitVar[float | _Unset] = _UNSET
-    batch_size: InitVar[int | _Unset] = _UNSET
-
-    def __post_init__(
-        self,
-        episodes_collecting_initial_experience,
-        gradient_steps,
-        noise_sigma,
-        noise_scale,
-        noise_dt,
-        action_noise_schedule,
-        tau,
-        policy_delay,
-        target_policy_noise,
-        target_noise_clip,
-        replay_buffer_size,
-        exploration_noise_std,
-        batch_size,
-    ):
-        """Migrating legacy settings and creating the settings of the chosen algorithm"""
+    @classmethod
+    def from_dict(cls, learning_dict: dict) -> "LearningConfig":
+        """Creating the config from the learning_config dict"""
+        # Algorithm settings that configs up to 0.7.1 placed at the top level
         legacy_values = {
-            "episodes_collecting_initial_experience": episodes_collecting_initial_experience,
-            "gradient_steps": gradient_steps,
-            "noise_sigma": noise_sigma,
-            "noise_scale": noise_scale,
-            "noise_dt": noise_dt,
-            "action_noise_schedule": action_noise_schedule,
-            "tau": tau,
-            "policy_delay": policy_delay,
-            "target_policy_noise": target_policy_noise,
-            "target_noise_clip": target_noise_clip,
-            "replay_buffer_size": replay_buffer_size,
-            "exploration_noise_std": exploration_noise_std,
-            "batch_size": batch_size,
+            key: value
+            for key, value in learning_dict.items()
+            if key in LEGACY_ALGORITHM_KEYS
         }
-        legacy_values = {
-            key: value for key, value in legacy_values.items() if value is not _UNSET
+        # Newer configs are passed on unchanged
+        if not legacy_values:
+            return cls(**learning_dict)
+        # In configs up to 0.7.1, only "matd3" (default) was available as learning algorithm
+        name = learning_dict.get("algorithm", "matd3")
+        # Top-level settings next to an algorithm block are ambiguous, so they are rejected
+        if not isinstance(name, str):
+            raise ValueError(
+                f"Move {sorted(legacy_values)} from learning_config into learning_config.algorithm"
+            )
+        # Showing the algorithm block to paste into the config, with None written as YAML null
+        algorithm_block = "".join(
+            f"\n    {key}: {'null' if value is None else value}"
+            for key, value in legacy_values.items()
+        )
+        _warn_once(
+            f"The learning_config fields {sorted(legacy_values)} must now be placed under 'algorithm'. "
+            f"Top-level support is deprecated. Replace them and 'algorithm: {name}' with:\n\n"
+            f"  algorithm:\n    name: {name}{algorithm_block}\n",
+            stacklevel=2,
+        )
+        # Keep other values that are not algorithm settings on the top level,
+        # e.g. learning_mode, device, etc.
+        other_values = {
+            key: value
+            for key, value in learning_dict.items()
+            if key not in legacy_values
         }
+        # Moving the algorithm-specific values into the algorithm block, which then is validated like a current config
+        return cls(**other_values | {"algorithm": {"name": name, **legacy_values}})
 
+    def __post_init__(self):
+        """Creating the settings of the chosen algorithm"""
         if isinstance(self.algorithm, AlgorithmConfig):
             name, settings = self.algorithm.name, None
         elif isinstance(self.algorithm, dict):
@@ -1438,23 +1407,6 @@ class LearningConfig:
             raise ValueError(
                 f"Learning algorithm '{name}' is not available. Choose one of {list(ALGORITHM_CONFIGS)}"
             )
-
-        if legacy_values:
-            if not isinstance(self.algorithm, str):
-                raise ValueError(
-                    f"Move {sorted(legacy_values)} from learning_config into learning_config.algorithm"
-                )
-            algorithm_block = "".join(
-                f"\n    {key}: {'null' if value is None else value}"
-                for key, value in legacy_values.items()
-            )
-            _warn_once(
-                f"The learning_config fields {sorted(legacy_values)} must now be placed under 'algorithm'. "
-                f"Top-level support is deprecated. Replace them and 'algorithm: {name}' with:\n\n"
-                f"  algorithm:\n    name: {name}{algorithm_block}\n",
-                stacklevel=3,
-            )
-            settings = legacy_values
 
         if settings is None:
             self.algorithm_config = self.algorithm
@@ -1485,7 +1437,7 @@ class LearningConfig:
         return algorithm_config
 
     def __getattr__(self, name):
-        # Only called if the attribute does not exist, forwarding settings of version 0.7.1
+        # Only called if the attribute does not exist, forwarding settings of configs up to version 0.7.1
         if name in LEGACY_ALGORITHM_KEYS:
             return getattr(self._legacy_algorithm_config(name), name)
         raise AttributeError(
@@ -1497,11 +1449,6 @@ class LearningConfig:
             setattr(self._legacy_algorithm_config(name), name, value)
         else:
             super().__setattr__(name, value)
-
-
-# Removing the class defaults of the legacy InitVars, so reading them is forwarded by __getattr__
-for _key in LEGACY_ALGORITHM_KEYS:
-    delattr(LearningConfig, _key)
 
 
 class LearningStrategy(BaseStrategy):

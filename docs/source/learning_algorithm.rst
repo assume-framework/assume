@@ -40,7 +40,7 @@ Settings that only some algorithms use are set under ``algorithm``, together wit
        gradient_steps: 24
 
 ``algorithm: matd3`` uses the default settings of MATD3. A setting that the chosen algorithm does not use raises an error,
-so to compare algorithms, use one study case per algorithm. Configs of version 0.7.1, with the algorithm settings
+so to compare algorithms, use one study case per algorithm. Configs up to version 0.7.1, with the algorithm settings
 directly under ``learning_config``, still run but raise a ``FutureWarning`` that shows the ``algorithm`` block to use instead.
 Code that reads or sets these settings on ``learning_config`` is forwarded to ``learning_config.algorithm_config``, also with a ``FutureWarning``.
 
