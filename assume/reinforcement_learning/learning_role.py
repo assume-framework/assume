@@ -31,6 +31,13 @@ from assume.reinforcement_learning.tensorboard_logger import TensorBoardLogger
 
 logger = logging.getLogger(__name__)
 
+# Learning algorithms that can be selected via ``LearningConfig.algorithm``
+rl_algorithms: dict[str, type[RLAlgorithm]] = {
+    "matd3": TD3,
+    "maddpg": DDPG,
+    "mappo": PPO,
+}
+
 
 class Learning(Role):
     """Manages the learning process of reinforcement learning agents.
@@ -486,26 +493,24 @@ class Learning(Role):
             else:
                 strategy.collect_initial_experience_mode = False
 
-    def create_learning_algorithm(self, algorithm: RLAlgorithm):
+    def create_learning_algorithm(self, algorithm: str) -> None:
         """Create and initialize the reinforcement learning algorithm.
 
-        This method creates and initializes the reinforcement learning algorithm based on
-        the specified algorithm name. The algorithm is associated with the learning role
-        and configured with relevant hyperparameters.
+        Looks up the algorithm class by name in ``rl_algorithms`` and creates it
+        for this learning role.
 
         Args:
-            algorithm: The name of the reinforcement learning algorithm.
+            algorithm: The name of the algorithm, a key of ``rl_algorithms``.
+
+        Raises:
+            ValueError: If no algorithm is registered under this name.
         """
-        if algorithm == "matd3":
-            self.rl_algorithm = TD3(learning_role=self)
-        elif algorithm == "maddpg":
-            self.rl_algorithm = DDPG(learning_role=self)
-        elif algorithm == "mappo":
-            self.rl_algorithm = PPO(learning_role=self)
-        else:
+        if algorithm not in rl_algorithms:
             raise ValueError(
-                f"Learning algorithm {algorithm} not implemented! Please go back to the config and configure a know algorithm"
+                f"Learning algorithm '{algorithm}' unknown. "
+                f"Supported algorithms are {list(rl_algorithms)}"
             )
+        self.rl_algorithm = rl_algorithms[algorithm](learning_role=self)
 
     def initialize_policy(self, actors_and_critics: dict = None) -> None:
         """
