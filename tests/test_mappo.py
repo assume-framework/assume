@@ -8,6 +8,7 @@ import os
 from copy import copy, deepcopy
 from datetime import datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
@@ -221,7 +222,12 @@ def test_mappo_complete_policy_update_changes_actor_and_critic(learning_role_n):
 
 
 @pytest.mark.require_learning
-def test_mappo_clears_rollout_between_episodes(learning_role_n):
+def test_mappo_last_scheduled_update_trains_logs_and_clears_rollout(learning_role_n):
+    """The transition left in the rollout is trained in the last scheduled update.
+
+    The simulation is still running then, so the gradient params of that update
+    reach the output agent, and the next episode gets an empty rollout buffer.
+    """
     learning_role_n.initialize_policy()
     _setup_for_update(learning_role_n)
     learning_role_n.rl_algorithm.buffer = _make_rollout_buffer(
@@ -230,10 +236,20 @@ def test_mappo_clears_rollout_between_episodes(learning_role_n):
         n_agents=len(learning_role_n.rl_strats),
         n_steps=1,
     )
+    context = MagicMock(current_timestamp=learning_role_n.end)
+    learning_role_n._context = context
+    learning_role_n.db_addr = "output_agent"
+    learning_role_n.last_update_timestamp = learning_role_n.end
 
-    inter_episodic_data = learning_role_n.get_inter_episodic_data()
+    asyncio.run(learning_role_n.store_to_buffer_and_update())
 
-    assert inter_episodic_data["buffer"].size() == 0
+    sent_types = [
+        call.kwargs["content"]["type"]
+        for call in context.schedule_instant_message.call_args_list
+    ]
+    assert learning_role_n.rl_algorithm.n_updates == 1
+    assert "rl_grad_params" in sent_types
+    assert learning_role_n.get_inter_episodic_data()["buffer"].size() == 0
 
 
 @pytest.mark.require_learning

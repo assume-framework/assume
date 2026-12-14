@@ -2,6 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 
+import asyncio
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -11,6 +12,7 @@ import pytest
 
 try:
     from assume.common.base import LearningConfig, OffPolicyConfig
+    from assume.common.utils import datetime2timestamp
     from assume.reinforcement_learning.learning_role import (
         Learning,
         LearningStrategy,
@@ -196,6 +198,48 @@ def _random_transitions(algorithm, n_steps, rng):
         rng.random((n_steps, n_units, algorithm.act_dim)),
         rng.random((n_steps, n_units, 1)),
     )
+
+
+@pytest.mark.require_learning
+def test_last_update_timestamp_is_last_scheduled_update():
+    """If train_freq does not divide the episode, its last update lies before the end."""
+    role = Learning(
+        LearningConfig(
+            train_freq="20h",
+            algorithm="matd3",
+            learning_mode=True,
+            training_episodes=3,
+        ),
+        start=datetime(2019, 1, 1),
+        end=datetime(2019, 1, 5, 5),
+    )
+    role._context = MagicMock()
+
+    role.on_ready()
+
+    assert role.last_update_timestamp == datetime2timestamp(datetime(2019, 1, 5, 4))
+
+
+@pytest.mark.require_learning
+@pytest.mark.parametrize(
+    ("hours_before_last_update", "evaluation_mode", "expected_calls"),
+    [(1, False, 0), (0, False, 1), (0, True, 0)],
+)
+def test_episode_end_runs_in_last_scheduled_update(
+    hours_before_last_update, evaluation_mode, expected_calls
+):
+    """on_episode_end runs once, in the last scheduled update of a training episode."""
+    role = _new_training_episode_role()
+    role.learning_config.evaluation_mode = evaluation_mode
+    role.rl_algorithm.on_episode_end = MagicMock()
+    role.last_update_timestamp = role.end
+    role._context = SimpleNamespace(
+        current_timestamp=role.end - hours_before_last_update * 3600
+    )
+
+    asyncio.run(role.store_to_buffer_and_update())
+
+    assert role.rl_algorithm.on_episode_end.call_count == expected_calls
 
 
 @pytest.mark.require_learning

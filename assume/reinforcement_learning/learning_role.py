@@ -72,6 +72,8 @@ class Learning(Role):
         self.start_datetime = start
         self.end = datetime2timestamp(end)
         self.end_datetime = end
+        # timestamp of the last scheduled update of the episode, set in on_ready
+        self.last_update_timestamp = None
 
         self.datetime = None
         if self.learning_config.learning_mode:
@@ -133,6 +135,9 @@ class Learning(Role):
             end=self.end_datetime,
             freq=self.learning_config.train_freq,
         )
+        # The episode ends in this update (see store_to_buffer_and_update). It is not
+        # always the episode end itself, as train_freq may not divide the episode.
+        self.last_update_timestamp = datetime2timestamp(recurrency_task[-1])
 
         self.context.schedule_recurrent_task(
             self.store_to_buffer_and_update,
@@ -300,6 +305,14 @@ class Learning(Role):
         else:
             logger.warning("No experience retrieved to store in buffer at update step!")
 
+        # Finish the episode in its last update, while the simulation still runs
+        if (
+            not self.learning_config.evaluation_mode
+            and self.last_update_timestamp is not None
+            and self.context.current_timestamp >= self.last_update_timestamp
+        ):
+            self.rl_algorithm.on_episode_end()
+
     async def _store_to_buffer_and_update_sync(self, cache, device) -> None:
         """Process strategy data into the buffer and trigger policy update.
 
@@ -438,15 +451,12 @@ class Learning(Role):
     def get_inter_episodic_data(self):
         """Dump the inter-episodic data to a dict for storing across simulation runs.
 
-        Lets the algorithm finish the episode first (see ``RLAlgorithm.on_episode_end``),
-        which may run a last policy update and clear the buffer.
+        The algorithm has already finished the episode in its last scheduled update
+        (see ``store_to_buffer_and_update``), so the stored policy and buffer are final.
 
         Returns:
             The inter-episodic data to be stored.
         """
-        # Must run before extract_policy, so a final update is part of the stored policy
-        self.rl_algorithm.on_episode_end()
-
         return {
             "episodes_done": self.episodes_done,
             "eval_episodes_done": self.eval_episodes_done,
@@ -760,15 +770,7 @@ class Learning(Role):
             for u_id, params in unit_params_list[gradient_step].items()
         ]
 
-        try:
-            import asyncio
-
-            asyncio.get_running_loop()
-            loop_is_running = True
-        except RuntimeError:
-            loop_is_running = False
-
-        if self.db_addr and loop_is_running:
+        if self.db_addr:
             self.context.schedule_instant_message(
                 receiver_addr=self.db_addr,
                 content={

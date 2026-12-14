@@ -325,9 +325,10 @@ class RLAlgorithm:
     def on_episode_end(self) -> None:
         """Optional hook: finish the episode before its policy and buffer are stored.
 
-        Called by ``Learning.get_inter_episodic_data`` at the end of every episode,
-        before the policy is extracted, so any update made here is part of the
-        stored policy.
+        Called once per training episode by ``Learning.store_to_buffer_and_update``,
+        right after the last scheduled policy update. The simulation is still
+        running then, so an update made here is logged like any other and is part
+        of the policy that is stored afterwards.
 
         The default does nothing, so the buffer is carried over into the next
         episode, as off-policy algorithms (DDPG, TD3) need for their replay buffer.
