@@ -84,7 +84,7 @@ class PPO(ActorCriticAlgorithm):
         self.critic_architecture_class = CriticPPO
 
         config = self.learning_config
-        on_policy_config = config.on_policy
+        on_policy_config = config.algorithm_config
 
         # Using on-policy config unless explicitly overridden via constructor args.
         self.clip_range = (
@@ -184,7 +184,7 @@ class PPO(ActorCriticAlgorithm):
             float_type=self.float_type,
             seed=self.learning_config.seed,
             gamma=self.learning_config.gamma,
-            gae_lambda=self.learning_config.on_policy.gae_lambda,
+            gae_lambda=self.algorithm_config.gae_lambda,
         )
 
     def _centralized_values(self, obs: np.ndarray) -> np.ndarray:
@@ -329,7 +329,7 @@ class PPO(ActorCriticAlgorithm):
             >>> # Creates actor network and optimizer for each strategy
         """
         actor_architecture = self.learning_config.actor_architecture
-        log_std_init = np.log(self.learning_config.on_policy.action_std_init)
+        log_std_init = np.log(self.algorithm_config.action_std_init)
 
         for strategy in self.learning_role.rl_strats.values():
             # Create PPO Actor
@@ -550,7 +550,7 @@ class PPO(ActorCriticAlgorithm):
             }
 
         effective_batch_size = min(
-            self.learning_config.batch_size,
+            self.algorithm_config.batch_size,
             rollout_buffer.pos
             if not rollout_buffer.full
             else rollout_buffer.buffer_size,
