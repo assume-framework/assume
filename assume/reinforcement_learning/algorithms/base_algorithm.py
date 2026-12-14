@@ -308,10 +308,8 @@ class RLAlgorithm:
             ...         # Implement algorithm-specific policy update
             ...         pass
         """
-        logger.error(
-            "No policy update function of the used RL algorithm was defined. "
-            "Please define how the policies should be updated in the specific "
-            "algorithm you use."
+        raise NotImplementedError(
+            f"{type(self).__name__} must implement update_policy()"
         )
 
     def load_obj(self, directory: Path):
@@ -340,9 +338,10 @@ class RLAlgorithm:
         Args:
             directory: Path to the directory containing saved parameters.
 
-        Note:
-            This is an abstract method that must be overridden by subclasses.
+        Raises:
+            NotImplementedError: If called on the base class without override.
         """
+        raise NotImplementedError(f"{type(self).__name__} must implement load_params()")
 
 
 class ActorCriticAlgorithm(RLAlgorithm):
