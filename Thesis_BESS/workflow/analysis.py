@@ -21,7 +21,7 @@ case.report_zone.
 
 Research-question mapping
     RQ1  rq1_accuracy, rq1_by_congestion, case_conditions, gate_p0
-    RQ2  rq2_methods, rq2_decomposition, bench_block_changes, bench_spillover
+    RQ2  rq2_methods, rq2_decomposition, bench_block_changes, bench_spillover, bench_absorption
     RQ3  rq3_spikes, rq3_response, rq3_comparison
 """
 
@@ -48,7 +48,7 @@ BOTH = cfg.SIMULATOR_METHODS["mc_cb"]["label"]
 
 CASE_INFO = ["case", "family", "day", "market", "line_factor"]
 NAN = float("nan")
-
+MIN_DENOMINATOR = cfg.ANALYSIS_EFFECT_TOL   # EUR/MWh; ratios with a smaller denominator are undefined
 
 # =============================================================================
 # Registries
@@ -300,8 +300,17 @@ def _capacity(g, ctx):
 
 @ACCURACY.register("price_level")
 def _price_level(g, ctx):
+    """Level error. e1 = e_dp + e0, so it adds the no-storage error (mae_p0) to the effect error."""
     error = g["p1_s"] - g["p1_b"]
-    return {"mae_p1": error.abs().mean(), "bias_p1": error.mean()}
+    return {"mae_p1": error.abs().mean(), "bias_p1": error.mean(),
+            "mae_p0": (g["p0_s"] - g["p0_b"]).abs().mean()}
+
+
+@ACCURACY.register("effect_error_tail")
+def _effect_error_tail(g, ctx):
+    """Tail of the effect error; the MAE hides single-MTU outliers."""
+    error = (g["dp_s"] - g["dp_b"]).abs()
+    return {"p95_abs_err_dp": error.quantile(0.95), "max_abs_err_dp": error.max()}
 
 
 @ACCURACY.register("effect_error")
@@ -318,7 +327,7 @@ def _effect_size(g, ctx):
         "mean_dp_sim": g["dp_s"].mean(),
         "mean_abs_dp_bench": bench,
         "mean_abs_dp_sim": sim,
-        "abs_effect_ratio": sim / bench if bench > 1e-9 else NAN,
+        "abs_effect_ratio": sim / bench if bench > MIN_DENOMINATOR  else NAN,
     }
 
 
@@ -327,7 +336,7 @@ def _skill(g, ctx):
     """1 - MAE / mean|dP_bench|; undefined if the benchmark effect is ~0."""
     mae = (g["dp_s"] - g["dp_b"]).abs().mean()
     denominator = g["dp_b"].abs().mean()
-    return {"skill_vs_zero_effect": 1.0 - mae / denominator if denominator > 1e-9 else NAN}
+    return {"skill_vs_zero_effect": 1.0 - mae / denominator if denominator > MIN_DENOMINATOR  else NAN}
 
 
 @ACCURACY.register("active_mtus")
@@ -658,7 +667,7 @@ def _rq1_accuracy(ctx: Context) -> pd.DataFrame:
 
 @table("dispatch_effect")
 def _dispatch_effect(ctx: Context) -> pd.DataFrame:
-    """Own vs fixed dispatch accuracy; a diagnostic, not additive causality."""
+    """Own vs fixed dispatch accuracy; descriptive (negative = lower MAE with fixed dispatch), not an additive error share."""
     acc = ctx.tables.get("rq1_accuracy")
     need = ["case", "method", "mode", "scenario", "mae_dp"]
     if not _need(acc, need, "dispatch_effect"):
@@ -676,7 +685,7 @@ def _dispatch_effect(ctx: Context) -> pd.DataFrame:
     values["skill_vs_shift"] = (
         1.0
         - values["mae_dp"]
-        / values["mae_dp_shift"].where(values["mae_dp_shift"] > 0.0)
+        / values["mae_dp_shift"].where(values["mae_dp_shift"] > MIN_DENOMINATOR)
     )
 
     own = values.loc[
@@ -697,9 +706,9 @@ def _dispatch_effect(ctx: Context) -> pd.DataFrame:
     out = own.merge(
         fixed, on=keys, how="inner", validate="one_to_one"
     )
-    out["dispatch_share"] = (
-        (out["mae_dp_own"] - out["mae_dp_fixed"])
-        / out["mae_dp_own"].where(out["mae_dp_own"] > 0.0)
+    out["rel_mae_change_fixed"] = (
+        (out["mae_dp_fixed"] - out["mae_dp_own"])
+        / out["mae_dp_own"].where(out["mae_dp_own"] > MIN_DENOMINATOR)
     )
     return with_case_info(out, ctx)
 
@@ -814,8 +823,8 @@ def _rq2_methods(ctx: Context) -> pd.DataFrame:
         columns={"mean_abs_dp_sim": "mean_abs_dp_shift", "mae_dp": "mae_dp_shift"})
     out = acc.merge(ref, on=keys, how="left")
 
-    out["attenuation_vs_shift"] = 1.0 - out["mean_abs_dp_sim"] / out["mean_abs_dp_shift"].where(out["mean_abs_dp_shift"] > 0)
-    out["skill_vs_shift"] = 1.0 - out["mae_dp"] / out["mae_dp_shift"].where(out["mae_dp_shift"] > 0)
+    out["attenuation_vs_shift"] = 1.0 - out["mean_abs_dp_sim"] / out["mean_abs_dp_shift"].where(out["mean_abs_dp_shift"] > MIN_DENOMINATOR)
+    out["skill_vs_shift"] = 1.0 - out["mae_dp"] / out["mae_dp_shift"].where(out["mae_dp_shift"] > MIN_DENOMINATOR)
 
     columns = CASE_INFO + keys + ["method", "storage_power_mw", "mean_abs_dp_bench", "mean_abs_dp_sim",
                                   "abs_effect_ratio", "attenuation_vs_shift", "mae_dp", "skill_vs_shift",
@@ -903,8 +912,67 @@ def _bench_spillover(ctx: Context) -> pd.DataFrame:
     reference = (out[out["zone"] == out["storage_zone"]]
                  .set_index(["case", "scenario"])["mean_abs_dp"].rename("ref"))
     out = out.merge(reference.reset_index(), on=["case", "scenario"], how="left")
-    out["relative_to_storage_zone"] = out["mean_abs_dp"] / out["ref"].where(out["ref"] > 0)
+    out["relative_to_storage_zone"] = out["mean_abs_dp"] / out["ref"].where(out["ref"] > MIN_DENOMINATOR)
     return with_case_info(out.drop(columns="ref"), ctx)
+
+
+@table("bench_absorption")
+def _bench_absorption(ctx: Context) -> pd.DataFrame:
+    """Benchmark mechanism: which channel absorbs the BESS net demand (volume accounting).
+
+    Balance in the storage zone: -q = ds + db + dm, with q the net discharge, ds the change of
+    accepted simple-order net supply (balance residual), db the change of accepted block net
+    supply and dm the change of net imports. Channels are projected on the direction of the BESS
+    net demand in active MTUs, so the shares sum to one; a negative share means the channel
+    counteracts. No causal attribution of the price effect.
+    """
+    volumes = ctx.results.get("block_volumes", pd.DataFrame())
+    if ctx.bench.empty or volumes.empty:
+        logger.warning("Table 'bench_absorption' skipped: no block volumes (re-run the results stage).")
+        return pd.DataFrame()
+
+    keys = ["case", "scenario", "time"]
+    zones = ctx.cases[["case", "curve_zone"]]
+
+    def storage_zone_rows(frame: pd.DataFrame, column: str) -> pd.DataFrame:
+        frame = frame.merge(zones, on="case")
+        return frame.loc[frame["zone"] == frame["curve_zone"], keys + [column]]
+
+    frame = (
+        ctx.bench[keys + ["storage_order_count", "q_mw"]]
+        .merge(storage_zone_rows(ctx.results["prices"], "net_position_mw"),
+               on=keys, how="left", validate="one_to_one")
+        .merge(storage_zone_rows(volumes, "block_mw"),
+               on=keys, how="left", validate="one_to_one")
+    )
+    base = frame.loc[frame["scenario"] == NO, ["case", "time", "net_position_mw", "block_mw"]].rename(
+        columns={"net_position_mw": "np0", "block_mw": "b0"})
+    frame = frame[frame["scenario"] != NO].merge(
+        base, on=["case", "time"], how="left", validate="many_to_one")
+
+    frame["dm"] = frame["np0"] - frame["net_position_mw"]       # change of net imports
+    frame["db"] = frame["block_mw"] - frame["b0"]               # change of accepted block net supply
+    frame = frame.dropna(subset=["q_mw", "dm", "db"])
+    frame["ds"] = -frame["q_mw"] - frame["db"] - frame["dm"]    # simple orders: balance residual
+    frame["direction"] = np.where(frame["q_mw"].abs() > cfg.ANALYSIS_ACTION_TOL_MW,
+                                  -np.sign(frame["q_mw"]), 0.0)  # +1 BESS net demand, -1 net supply
+
+    rows = []
+    for (case, scenario), g in frame.groupby(["case", "scenario"], sort=False):
+        active = g["direction"] != 0
+        row = {
+            "case": case, "scenario": scenario,
+            "storage_order_count": int(g["storage_order_count"].iloc[0]),
+            "n_mtus": len(g), "n_active_mtus": int(active.sum()), "n_idle_mtus": int((~active).sum()),
+            "throughput_mwh": g["q_mw"].abs().sum() * cfg.MTU_HOURS,
+        }
+        for name, column in (("simple", "ds"), ("blocks", "db"), ("exchange", "dm")):
+            absorbed = (g["direction"] * g[column]).sum() * cfg.MTU_HOURS
+            row[f"absorbed_{name}_mwh"] = absorbed
+            row[f"share_{name}"] = absorbed / row["throughput_mwh"] if active.any() else NAN
+        row["idle_mean_abs_db_mw"] = g.loc[~active, "db"].abs().mean()   # block reshuffling while the BESS is idle
+        rows.append(row)
+    return with_case_info(pd.DataFrame(rows), ctx)
 
 
 # =============================================================================
@@ -1164,6 +1232,8 @@ def _rq3_paired_spike_sensitivity(ctx: Context) -> pd.DataFrame:
                 "n_spike_episodes_simulator": _count_spike_episodes(
                     valid, "p1_s", theta
                 ),
+                "n_spike_mtus_benchmark": int(benchmark_after.sum()),
+                "n_spike_mtus_simulator": int(simulator_after.sum()),                
                 "mean_exceedance_conditional_benchmark": (
                     (valid.loc[benchmark_after, "p1_b"] - theta).mean()
                     if benchmark_after.any() else NAN

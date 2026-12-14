@@ -14,6 +14,7 @@ Tables (all carry family, case, day where applicable):
     constraints        limit flags per element (CNEC or NTC line) and MTU
     maxbex             directed MaxBEX per scenario
     block_acceptance   acceptance ratio of every block bid per scenario
+    block_volumes      accepted block volume (MW, supply positive) per scenario, zone and MTU
     sim_prices         simulator prices (regime = case name)
     sim_dispatch       simulator dispatch
     sim_summary        simulator summary rows
@@ -36,7 +37,7 @@ logger = logging.getLogger(__name__)
 
 TABLES = (
     "cases", "prices", "storage_orders", "storage_dispatch", "constraints",
-    "maxbex", "block_acceptance", "sim_prices", "sim_dispatch", "sim_summary",
+    "maxbex", "block_acceptance", "block_volumes", "sim_prices", "sim_dispatch", "sim_summary",
     "validation",
 )
 
@@ -421,6 +422,37 @@ def load_block_acceptance(case: cfg.Case) -> pd.DataFrame:
     return _tag(pd.concat(frames, ignore_index=True), case)
 
 
+def load_block_volumes(case: cfg.Case, prices: pd.DataFrame) -> pd.DataFrame:
+    """Accepted block volume (MW, supply positive) per scenario, zone and MTU."""
+    frames = []
+    for scenario, directory in available_scenarios(case).items():
+        accepted = read_csv_safe(directory / "accepted_orders.csv")
+        if accepted.empty:
+            continue
+        require_columns(accepted, {"bid_type", "node", "accepted_volume"},
+                        f"accepted_orders.csv in {directory}")
+        blocks = accepted[accepted["bid_type"].isin(["BB", "LB"])]
+        grid = prices.loc[prices["scenario"] == scenario, ["zone", "time"]]
+
+        for zone, times in grid.groupby("zone"):
+            own = blocks.loc[blocks["node"].astype(str) == zone, "accepted_volume"]
+            volume = sum_mappings(own).reindex(times["time"], fill_value=0.0)
+            if len(own) and not volume.abs().any():
+                logger.warning("[%s/%s/%s] accepted blocks do not match the price time grid.",
+                               case.name, scenario, zone)
+            frames.append(pd.DataFrame({
+                "scenario": scenario,
+                "storage_order_count": scenario_number(scenario),
+                "zone": zone,
+                "time": volume.index,
+                "block_mw": volume.to_numpy(),
+            }))
+
+    if not frames:
+        return pd.DataFrame()
+    return _tag(pd.concat(frames, ignore_index=True), case)
+
+
 # =============================================================================
 # Simulator loaders (simulator is run manually)
 # =============================================================================
@@ -659,7 +691,7 @@ def load_all_results(
     """Load, standardise and validate all results of the selected cases."""
     collected: dict[str, list[pd.DataFrame]] = {
         k: [] for k in ("prices", "storage_orders", "storage_dispatch",
-                        "constraints", "maxbex", "block_acceptance")
+                        "constraints", "maxbex", "block_acceptance", "block_volumes")
     }
 
     for case in cases:
@@ -676,7 +708,8 @@ def load_all_results(
         collected["constraints"].append(load_constraints(case))
         collected["maxbex"].append(load_maxbex(case))
         collected["block_acceptance"].append(load_block_acceptance(case))
-
+        collected["block_volumes"].append(load_block_volumes(case, prices))
+        
     results: dict[str, pd.DataFrame] = {"cases": case_table(cases)}
     for key, frames in collected.items():
         frames = [f for f in frames if not f.empty]

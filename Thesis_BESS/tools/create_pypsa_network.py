@@ -15,6 +15,8 @@ from workflow import config as cfg
 
 logger = logging.getLogger(__name__)
 
+# downscale must run floor directly when loading the network
+MUST_RUN_FLOOR_FACTOR = 0.75
 
 def annual_grid(freq: str) -> pd.DatetimeIndex:
     """Consecutive elapsed intervals spanning the configured local year."""
@@ -242,13 +244,15 @@ def build_input_files() -> None:
                 f"Invalid Pmin/Pmax for generator {row['GenID']}."
             )
 
+        scaled_p_min = MUST_RUN_FLOOR_FACTOR * p_min
+
         network.add(
             "Generator",
             f"Generator_{row['GenID']}",
             bus=row["OnBus"],
             carrier=row["Type"],
             p_nom=p_nom,
-            p_min_pu=p_min / p_nom if p_nom > 0.0 else 0.0,
+            p_min_pu=(scaled_p_min / p_nom) if p_nom > 0.0 else 0.0,
             marginal_cost=row["Costs"],
         )
 

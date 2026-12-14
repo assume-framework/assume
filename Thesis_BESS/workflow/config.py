@@ -16,9 +16,17 @@ from collections.abc import Mapping
 # =============================================================================
 # PATHS
 # =============================================================================
+try:
+    from . import local_paths
+except ImportError as exc:
+    raise ImportError(
+        "workflow/local_paths.py is missing. Copy workflow/local_paths.example.py "
+        "to workflow/local_paths.py and enter the paths of this machine."
+    ) from exc
+
 BASE_DIR = Path(__file__).resolve().parents[1]
-DATA_DIR = BASE_DIR / "data"
-OUTPUT_ROOT = BASE_DIR / "output"
+DATA_DIR = Path(local_paths.DATA_DIR) if local_paths.DATA_DIR else BASE_DIR / "data"
+OUTPUT_ROOT = Path(local_paths.OUTPUT_ROOT) if local_paths.OUTPUT_ROOT else BASE_DIR / "output"
 
 PRICES_CSV = DATA_DIR / "auction_spot_15_prices_germany_luxembourg_2026.csv"
 NET_POSITIONS_CSV = (
@@ -41,10 +49,7 @@ SIMULATOR_INPUT_ROOT = OUTPUT_ROOT / "simulator_input"
 SIMULATOR_OUTPUT_ROOT = OUTPUT_ROOT / "price_simulator"
 
 # Runner script of the price simulator (same Python environment as the benchmark).
-SIMULATOR_RUNNER = Path(
-    r"S:\23502\5\500_ESA\ESW_51520\Aktuell\80_Masterarbeiten\Schiebel_Simon"
-    r"\04_code\price_simulated\tools\run_simulator_scenarios.py"
-)
+SIMULATOR_RUNNER = Path(local_paths.SIMULATOR_RUNNER)
 
 # File-name conventions expected by the simulator. Must match
 # price_simulation.config (CSV_CURVES_GLOB_15MIN, COUPLING_CSV_FILE_GLOB).
@@ -55,13 +60,8 @@ SIM_KAPPA_BY_ZONE = {"Z2": 1.0, "Z3": 1.0}   # neighbour size factors (coupling)
 
 
 # Original network/load input
-NETWORK_SOURCE_DIR = Path(
-    "S:/23502/5/500_ESA/ESW_51520/Aktuell/80_Masterarbeiten/"
-    "Schiebel_Simon/03_data/test_network"
-)
-RAW_LOAD_CSV = (
-    NETWORK_SOURCE_DIR / "df_bus_load_added_abroad_final.csv"
-)
+NETWORK_SOURCE_DIR = Path(local_paths.NETWORK_SOURCE_DIR)
+RAW_LOAD_CSV = NETWORK_SOURCE_DIR / "df_bus_load_added_abroad_final.csv"
 
 LOAD_PROFILE_YEAR = 2026
 LOAD_SUPPORT_DST = False       # True: Europe/Berlin; False: fixed CET
@@ -82,7 +82,7 @@ QUARTER_HOURLY_LOAD_CSV = (
 # Contains filtered topology and static component parameters, not annual loads.
 NETWORK_FILE = DATA_DIR / "filtered_network_template.nc"
 
-MUST_RUN_SAFETY_MARGIN = 0.75
+MUST_RUN_SAFETY_MARGIN = 1
 
 # Legacy positional snapshot reassignment is no longer used.
 ALIGN_SNAPSHOTS = False
@@ -93,7 +93,7 @@ ZONE_COLUMN = "zone"          # bus column holding the bidding-zone identifier
 SOURCE_ZONE = "DE-LU"         # zone label of the published order book
 SOLVER_NAME = "gurobi"
 ALIGN_SNAPSHOTS = True        # reassign network timestamps to the delivery day
-CARRIER_ALPHA = 0.5           # TODO decide on a value (as in the original)
+CARRIER_ALPHA = 0.5          
 
 # Line capacity adjustments to ensure binding CNECs: {line: factor on s_nom}
 LINE_CAPACITY_SCALING = {
@@ -179,12 +179,12 @@ SIM_NO_COUPLING_METHODS = ("base", "cb")
 # =============================================================================
 ANALYSIS_DIR = OUTPUT_ROOT / "analysis"
 
-ANALYSIS_EFFECT_TOL = 1.0              # EUR/MWh, |dP| above this = "active" MTU
+ANALYSIS_EFFECT_TOL = 1.0              # EUR/MWh, |dP| above this = "active" MTU; also minimum denominator of ratio metrics
 ANALYSIS_DISPATCH_TOL_FRACTION = 0.10  # dispatch "matched" within 10 % of installed power
 ANALYSIS_ACTION_TOL_MW = 1e-3          # |net dispatch| above this = storage active
 ANALYSIS_GATE_MAE_LIMIT = 1.0          # EUR/MWh, p0 reproduction gate
 
-SPIKE_N_STD = 2                      # theta = mean + SPIKE_N_STD * std of the no-storage price TODO decide on one value
+SPIKE_N_STD = 2                      # theta = mean + SPIKE_N_STD * std of the no-storage price
 SPIKE_STD_DDOF = 0                     # 0 = population std
 # Spike-threshold sensitivity. The configured primary threshold is included
 # automatically, even if it is not listed here.
@@ -198,7 +198,7 @@ ANALYSIS_DISABLED_METRICS: set[str] = set()   # e.g. {"dispatch_agreement"}
 ANALYSIS_DISABLED_TABLES: set[str] = set()    # e.g. {"rq1_by_congestion"}
 
 # Metric blocks used in the congestion-split table.
-ANALYSIS_CONGESTION_METRICS = ("price_level", "effect_error", "effect_size")
+ANALYSIS_CONGESTION_METRICS = ("price_level", "effect_error", "effect_error_tail", "effect_size")
 
 
 # =============================================================================
