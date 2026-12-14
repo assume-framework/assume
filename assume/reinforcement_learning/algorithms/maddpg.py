@@ -131,6 +131,7 @@ class DDPG(ActorCriticAlgorithm):
         off_policy_config = self.algorithm_config
 
         strategy.collect_initial_experience_mode = True
+        strategy.exploration_noise_std = off_policy_config.exploration_noise_std
         strategy.action_noise = NormalActionNoise(
             mu=0.0,
             sigma=off_policy_config.noise_sigma,

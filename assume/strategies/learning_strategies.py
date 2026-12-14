@@ -86,9 +86,6 @@ class TorchLearningStrategy(LearningStrategy):
         # float_type = kwargs.get("float_type", "float32")
         self.float_type = th.float
 
-        # define standard deviation for the initial exploration noise
-        self.exploration_noise_std = self.learning_config.exploration_noise_std
-
         if self.learning_mode or self.evaluation_mode:
             self.learning_role.register_strategy(self)
 
