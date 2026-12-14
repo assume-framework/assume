@@ -238,12 +238,14 @@ def build_bilevel_model(
     m.dq_up = pyo.Var(m.N, m.T, within=pyo.NonNegativeReals)
     m.dq_down = pyo.Var(m.N, m.T, within=pyo.NonNegativeReals)
     m.flow = pyo.Var(m.L, m.T, within=pyo.Reals)
+    m.redispatch_cost = pyo.Var(m.T, within=pyo.Reals)
+    m.system_payments = pyo.Var(m.T, within=pyo.Reals)
 
     # Optional: force a single fee (gamma_dis == gamma_ch at every bus/time)
     # instead of two independent discharge/charge fees. Comment this block
     # out to let them vary independently again.
     m.gamma_equal = pyo.Constraint(
-        m.K, m.T, rule=lambda m, k, t: m.gamma_dis[k, t] == m.gamma_ch[k, t]
+        m.K, m.T, rule=lambda m, k, t: m.gamma_dis[k, t] == -m.gamma_ch[k, t]
     )
 
     # ---------------- embedded lower-level primal variables ----------------
@@ -465,34 +467,134 @@ def build_bilevel_model(
 
     m.upper_balance = pyo.Constraint(m.K, m.T, rule=upper_balance_rule)
 
+    # m.redispatch_cost[t] can't be assigned a sum directly (`[t] = ...` sets
+    # a Var's *value*, which needs a plain number -- it can't hold a
+    # pyomo expression of other variables still being solved for). Tying it
+    # to the redispatch terms needs its own equality constraint; the
+    # per-hour ">= 0" is then a separate constraint on that same variable.
+    def redispatch_cost_def_rule(m, t):
+        return m.redispatch_cost[t] == sum(
+            m.c[n] * (m.dq_up[n, t] - m.dq_down[n, t]) for n in m.N
+        )
+
+    m.redispatch_cost_def = pyo.Constraint(m.T, rule=redispatch_cost_def_rule)
+
+    def no_strategic_redispatch(m, t):
+        return m.redispatch_cost[t] >= 0
+
+    m.no_strategic_redispatch = pyo.Constraint(m.T, rule=no_strategic_redispatch)
+
+    def system_payments_def_rule(m, t):
+        return m.system_payments[t] == m.lam[t] * m.d_total[t]
+
+    m.system_payments_def = pyo.Constraint(m.T, rule=system_payments_def_rule)
+
+    def no_strategic_system_payments(m, t):
+        return m.system_payments[t] >= 0
+
+    m.no_strategic_system_payments = pyo.Constraint(
+        m.T, rule=no_strategic_system_payments
+    )
+
+    # only allow gamma to be unequal 0 in time steps 1 and 3 -- m.T holds the
+    # actual pandas Timestamps (from demand_df.index), not plain integers, so
+    # comparing `t != 1` always evaluates True (a Timestamp is never equal to
+    # a bare int) and zeroed gamma out everywhere. Compare against the real
+    # Timestamps at those positions instead.
+    # congested_hours = {time_steps[1], time_steps[3]}
+    # m.gamma_dis_nonzero = pyo.Constraint(
+    #    m.K,
+    #    m.T,
+    #    rule=lambda m, k, t: pyo.Constraint.Skip
+    #    if t in congested_hours
+    #    else m.gamma_dis[k, t] == 0,
+    # )
+    # m.gamma_ch_nonzero = pyo.Constraint(
+    #    m.K,
+    #    m.T,
+    #    rule=lambda m, k, t: pyo.Constraint.Skip
+    #    if t in congested_hours
+    #    else m.gamma_ch[k, t] == 0,
+    # )
+
+    # m.flow_def = pyo.Constraint(m.L, m.T, rule=flow_def_rule)
+
+    # ================= fee magnitude (|gamma_dis| + |gamma_ch|, linearized) =================
+    # standard epigraph linearization of |gamma|: each _abs var is only
+    # pinned down to the true absolute value at the optimum because the
+    # objective below has a positive coefficient on it (minimizing pushes it
+    # down onto the tighter of the two bounds). Per bus/time (not aggregated
+    # like the fee flow itself), so each individual gamma_dis[k,t]/
+    # gamma_ch[k,t] is penalized directly -- this is what pins the fee down
+    # to a specific, non-degenerate value instead of letting it roam freely
+    # as long as some aggregate nets out to zero.
+    # Not used by the current objective (no fee_magnitude term) -- commented
+    # out rather than removed since re-adding a fee-magnitude penalty is one
+    # of the objective variants still being explored.
+    # m.gamma_dis_abs = pyo.Var(m.K, m.T, within=pyo.NonNegativeReals)
+    # m.gamma_dis_abs_pos = pyo.Constraint(
+    #     m.K, m.T, rule=lambda m, k, t: m.gamma_dis_abs[k, t] >= m.gamma_dis[k, t]
+    # )
+    # m.gamma_dis_abs_neg = pyo.Constraint(
+    #     m.K, m.T, rule=lambda m, k, t: m.gamma_dis_abs[k, t] >= -m.gamma_dis[k, t]
+    # )
+    # m.gamma_ch_abs = pyo.Var(m.K, m.T, within=pyo.NonNegativeReals)
+    # m.gamma_ch_abs_pos = pyo.Constraint(
+    #     m.K, m.T, rule=lambda m, k, t: m.gamma_ch_abs[k, t] >= m.gamma_ch[k, t]
+    # )
+    # m.gamma_ch_abs_neg = pyo.Constraint(
+    #     m.K, m.T, rule=lambda m, k, t: m.gamma_ch_abs[k, t] >= -m.gamma_ch[k, t]
+    # )
+
     # ================= upper-level (master) objective: literal sketch =================
     def obj_rule(m):
-        redispatch_cost = sum(
-            m.c[n] * (m.dq_up[n, t] - m.dq_down[n, t]) for n in m.N for t in m.T
-        )
-        # sum_n lambda*q_n + sum_i lambda*(q_dis-q_ch) collapses exactly to
-        # lambda_t*d_total_t via the lower level's own (single, system-wide)
-        # balance constraint (d_total is fixed demand data, so this stays
-        # linear in lambda). Deliberately left out of this objective -- the
-        # TSO here only cares about redispatch cost and fee flow, not the
-        # wholesale settlement:
-        # wholesale_payment = sum(m.lam[t] * m.d_total[t] for t in m.T)
-        # the dynamic grid fee flow to/from storage -- genuinely bilinear,
-        # gamma_dis/gamma_ch are upper-level variables (set per bus) multiplying
-        # the embedded lower level's own q_dis/q_ch variables (see docstring).
-        fee_flow = sum(
-            m.gamma_dis[sto_bus[i], t] * m.q_dis[i, t]
-            + m.gamma_ch[sto_bus[i], t] * m.q_ch[i, t]
-            for i in m.I
+        # redispatch_cost = sum(
+        #    m.c[n] * (m.dq_up[n, t] - m.dq_down[n, t]) for n in m.N for t in m.T
+        # )
+
+        # real resource/engineering cost of the pre-redispatch clearing
+        # (c_n*q_n, c_ch_i*q_ch_i, c_dis_i*q_dis_i) -- plain linear, in place
+        # of the wholesale settlement (lambda_t*d_total_t) the literal sketch
+        # uses: this makes the TSO minimize true system cost instead of its
+        # own net payment position. Not used by the current objective, kept
+        # for testing a "true system cost" objective variant.
+        # system_cost = sum(m.c[n] * m.q[n, t] for n in m.N for t in m.T) + sum(
+        #     m.c_ch[i] * m.q_ch[i, t] + m.c_dis[i] * m.q_dis[i, t]
+        #     for i in m.I
+        #     for t in m.T
+        # )
+
+        # fee_magnitude penalizes |gamma_dis| + |gamma_ch| (needs the
+        # gamma_*_abs block above, also commented out). Not used by the
+        # current objective.
+        # fee_magnitude = sum(
+        #     m.gamma_dis_abs[k, t] + m.gamma_ch_abs[k, t] for k in m.K for t in m.T
+        # )
+
+        # fee_flow is the literal sketch's bilinear fee-flow term (gamma*q
+        # for storage, plus generators when generators_see_fee). Not used by
+        # the current objective.
+        # fee_flow = sum(
+        #     m.gamma_dis[sto_bus[i], t] * m.q_dis[i, t]
+        #     + m.gamma_ch[sto_bus[i], t] * m.q_ch[i, t]
+        #     for i in m.I
+        #     for t in m.T
+        # )
+        # if generators_see_fee:
+        #     fee_flow += sum(
+        #         m.gamma_dis[gen_bus[n], t] * m.q[n, t] for n in m.N for t in m.T
+        #     )
+
+        # system payments: market price * total system demand (see module
+        # docstring's "lambda*d_t simplification"). Not used by the current
+        # objective (redispatch cost only).
+        # system_payments = sum(m.lam[t] * m.d_total[t] for t in m.T)
+        # system_payments = sum(m.system_payments[t] for t in m.T)
+        return sum(
+            (m.lam[t] - m.c[n]) * m.dq_down[n, t] + (-m.lam[t] + m.c[n]) * m.dq_up[n, t]
+            for n in m.N
             for t in m.T
         )
-        # when enabled, generators see the same discharge fee storage does
-        # (gen_bus gives each generator's own bus) -- see module docstring.
-        if generators_see_fee:
-            fee_flow = fee_flow + sum(
-                m.gamma_dis[gen_bus[n], t] * m.q[n, t] for n in m.N for t in m.T
-            )
-        return redispatch_cost  # - fee_flow  # + wholesale_payment
 
     m.obj = pyo.Objective(rule=obj_rule, sense=pyo.minimize)
 
@@ -515,6 +617,7 @@ def solve_model(m: pyo.ConcreteModel, use_gurobi: bool = False) -> None:
     if use_gurobi:
         solver = pyo.SolverFactory("appsi_gurobi")
         solver.gurobi_options["NonConvex"] = 2
+        solver.gurobi_options["MIPGap"] = 0.01
         results = solver.solve(m)
     else:
         solver_name = get_supported_solver_pyomo("appsi_highs")
@@ -601,6 +704,57 @@ def extract_results(m: pyo.ConcreteModel) -> dict:
 
     total_system_payments = generator_payments + storage_payments + redispatch_cost
 
+    # per-hour versions of the same breakdowns, for time-resolved plots
+    # (the scalars above are just these summed over m.T).
+    redispatch_cost_t = pd.Series(
+        {
+            t: sum(
+                pyo.value(m.c[n])
+                * (pyo.value(m.dq_up[n, t]) - pyo.value(m.dq_down[n, t]))
+                for n in m.N
+            )
+            for t in m.T
+        },
+        name="redispatch_cost",
+    )
+    generator_costs_t = pd.Series(
+        {t: sum(pyo.value(m.c[n]) * pyo.value(m.q[n, t]) for n in m.N) for t in m.T},
+        name="generator_costs",
+    )
+    storage_costs_t = pd.Series(
+        {
+            t: sum(
+                pyo.value(m.c_ch[i]) * pyo.value(m.q_ch[i, t])
+                + pyo.value(m.c_dis[i]) * pyo.value(m.q_dis[i, t])
+                for i in m.I
+            )
+            for t in m.T
+        },
+        name="storage_costs",
+    )
+    system_costs_t = (generator_costs_t + storage_costs_t).rename("system_costs")
+    generator_payments_t = pd.Series(
+        {t: pyo.value(m.lam[t]) * sum(pyo.value(m.q[n, t]) for n in m.N) for t in m.T},
+        name="generator_payments",
+    )
+    storage_payments_t = pd.Series(
+        {
+            t: pyo.value(m.lam[t])
+            * sum(pyo.value(m.q_dis[i, t]) - pyo.value(m.q_ch[i, t]) for i in m.I)
+            for t in m.T
+        },
+        name="storage_payments",
+    )
+    for s in (
+        redispatch_cost_t,
+        generator_costs_t,
+        storage_costs_t,
+        system_costs_t,
+        generator_payments_t,
+        storage_payments_t,
+    ):
+        s.index.name = "datetime"
+
     return {
         "gamma_dis": gamma_dis,
         "gamma_ch": gamma_ch,
@@ -621,23 +775,32 @@ def extract_results(m: pyo.ConcreteModel) -> dict:
         "storage_payments": storage_payments,
         "system_payments": system_payments,
         "total_system_payments": total_system_payments,
+        "redispatch_cost_t": redispatch_cost_t,
+        "generator_costs_t": generator_costs_t,
+        "storage_costs_t": storage_costs_t,
+        "system_costs_t": system_costs_t,
+        "generator_payments_t": generator_payments_t,
+        "storage_payments_t": storage_payments_t,
     }
 
 
 def main() -> None:
     data = load_data(n_hours=4)
 
-    # --- validation: gamma_dis/gamma_ch fixed at 0 makes the fee-flow term
-    # constant (=0), so the model is a plain MILP here. It must then
+    # --- validation: gamma_dis/gamma_ch fixed at 0. It must then
     # reproduce the *same dispatch and price* as the existing zonal
     # clearing element-for-element (not the same objective value anymore:
-    # m.obj is now the TSO's literal net payment, not true cost) ---
+    # m.obj is now the TSO's literal net payment, not true cost). Fixing
+    # gamma no longer makes this a plain MILP: the current objective has a
+    # lam[t]*dq_up/dq_down[n,t] bilinear term regardless of gamma, so this
+    # needs Gurobi's non-convex solver too, not just the free-gamma case
+    # below.
     m0 = build_bilevel_model(data)
     for k in m0.K:
         for t in m0.T:
             m0.gamma_dis[k, t].fix(0.0)
             m0.gamma_ch[k, t].fix(0.0)
-    solve_model(m0)
+    solve_model(m0, use_gurobi=True)
     result0 = extract_results(m0)
 
     zonal = run("zonal", data)
