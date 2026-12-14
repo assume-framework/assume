@@ -15,17 +15,17 @@ base:
     trained_policies_save_path: null
     trained_policies_load_path: null
     max_bid_price: 100
-    algorithm: matd3
     learning_rate: 0.001
     training_episodes: 100
     actor_architecture: mlp
     train_freq: 100h
-    batch_size: 128
     gamma: 0.99
     device: cpu
     validation_episodes_interval: 5
 
-    off_policy:
+    algorithm:
+      name: matd3
+      batch_size: 128
       episodes_collecting_initial_experience: 5
       gradient_steps: 10
       noise_sigma: 0.1
@@ -63,11 +63,9 @@ base_lstm:
     continue_learning: false
     trained_policies_save_path: null
     max_bid_price: 100
-    algorithm: matd3
     learning_rate: 0.001
     training_episodes: 50
     train_freq: 24h
-    batch_size: 256
     gamma: 0.99
     device: cpu
     validation_episodes_interval: 5
@@ -75,7 +73,9 @@ base_lstm:
     early_stopping_threshold: 0.05
     actor_architecture: lstm
 
-    off_policy:
+    algorithm:
+      name: matd3
+      batch_size: 256
       episodes_collecting_initial_experience: 5
       gradient_steps: 24
       noise_sigma: 0.1
@@ -112,17 +112,17 @@ tiny:
     continue_learning: false
     trained_policies_save_path: null
     max_bid_price: 100
-    algorithm: matd3
     learning_rate: 0.001
     training_episodes: 10
     train_freq: 24h
-    batch_size: 64
     gamma: 0.99
     device: cpu
     validation_episodes_interval: 5
     actor_architecture: mlp
 
-    off_policy:
+    algorithm:
+      name: matd3
+      batch_size: 64
       episodes_collecting_initial_experience: 3
       gradient_steps: 24
       noise_sigma: 0.1
@@ -160,17 +160,17 @@ base_mappo:
     trained_policies_save_path: null
     trained_policies_load_path: null
     max_bid_price: 100
-    algorithm: mappo
     actor_architecture: mlp
     learning_rate: 0.001
     training_episodes: 100
     train_freq: 100h
-    batch_size: 128
     gamma: 0.99
     device: cpu
     validation_episodes_interval: 5
 
-    on_policy:
+    algorithm:
+      name: mappo
+      batch_size: 128
       action_std_init: 0.2
       clip_ratio: 0.2
       entropy_coef: 0.01
@@ -209,11 +209,9 @@ base_lstm_mappo:
     continue_learning: false
     trained_policies_save_path: null
     max_bid_price: 100
-    algorithm: mappo
     learning_rate: 0.001
     training_episodes: 50
     train_freq: 24h
-    batch_size: 256
     gamma: 0.99
     device: cpu
     validation_episodes_interval: 5
@@ -221,7 +219,9 @@ base_lstm_mappo:
     early_stopping_threshold: 0.05
     actor_architecture: lstm
 
-    on_policy:
+    algorithm:
+      name: mappo
+      batch_size: 256
       action_std_init: 0.2
       clip_ratio: 0.2
       entropy_coef: 0.01
@@ -260,17 +260,17 @@ tiny_mappo:
     continue_learning: false
     trained_policies_save_path: null
     max_bid_price: 100
-    algorithm: mappo
     learning_rate: 0.001
     training_episodes: 10
     train_freq: 24h
-    batch_size: 64
     gamma: 0.99
     device: cpu
     validation_episodes_interval: 5
     actor_architecture: mlp
 
-    on_policy:
+    algorithm:
+      name: mappo
+      batch_size: 64
       action_std_init: 0.2
       clip_ratio: 0.2
       entropy_coef: 0.01
@@ -309,17 +309,17 @@ base_maddpg:
     trained_policies_save_path: null
     trained_policies_load_path: null
     max_bid_price: 100
-    algorithm: maddpg
     actor_architecture: mlp
     learning_rate: 0.001
     training_episodes: 100
     train_freq: 100h
-    batch_size: 128
     gamma: 0.99
     device: cpu
     validation_episodes_interval: 5
 
-    off_policy:
+    algorithm:
+      name: maddpg
+      batch_size: 128
       episodes_collecting_initial_experience: 3
       gradient_steps: 10
       noise_sigma: 0.1
@@ -359,11 +359,9 @@ base_lstm_maddpg:
     trained_policies_save_path: null
     trained_policies_load_path: null
     max_bid_price: 100
-    algorithm: maddpg
     learning_rate: 0.001
     training_episodes: 50
     train_freq: 24h
-    batch_size: 256
     gamma: 0.99
     device: cpu
     validation_episodes_interval: 5
@@ -371,7 +369,9 @@ base_lstm_maddpg:
     early_stopping_threshold: 0.05
     actor_architecture: lstm
 
-    off_policy:
+    algorithm:
+      name: maddpg
+      batch_size: 256
       episodes_collecting_initial_experience: 5
       gradient_steps: 24
       noise_sigma: 0.1
@@ -410,17 +410,17 @@ tiny_maddpg:
     continue_learning: false
     trained_policies_save_path: null
     max_bid_price: 100
-    algorithm: maddpg
     learning_rate: 0.001
     training_episodes: 10
     train_freq: 24h
-    batch_size: 64
     gamma: 0.99
     device: cpu
     validation_episodes_interval: 5
     actor_architecture: mlp
 
-    off_policy:
+    algorithm:
+      name: maddpg
+      batch_size: 64
       episodes_collecting_initial_experience: 3
       gradient_steps: 24
       noise_sigma: 0.1
