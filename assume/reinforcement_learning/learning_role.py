@@ -127,7 +127,7 @@ class Learning(Role):
             self.update_steps = None
 
         if self.learning_config.learning_mode or self.learning_config.evaluation_mode:
-            # either in leanring or eval mode
+            # either in learning or eval mode
             # function that initializes learning, needs to be an extra function so that it can be called after buffer is given to Role
             self.create_learning_algorithm(self.learning_config.algorithm)
 
@@ -278,7 +278,7 @@ class Learning(Role):
         """Create an empty cache dict, one defaultdict per field this algorithm collects.
 
         Which fields are present is determined by ``self.buffer_fields`` (see ``RLAlgorithm.buffer_fields``), so off-policy and on-policy
-        algorithms end up with different sets of fields without any         conditional logic here.
+        algorithms end up with different sets of fields without any conditional logic here.
         """
         return {
             field: defaultdict(lambda: defaultdict(list))

@@ -12,6 +12,15 @@ Upcoming Release
   The features in this section are not released yet, but will be part of the next release! To use the features already you have to install the main branch,
   e.g. ``pip install git+https://github.com/assume-framework/assume``
 
+**New Features:**
+  - **MADDPG and MAPPO** (`#721 <https://github.com/assume-framework/assume/pull/721>`_): Besides MATD3, the learning config now accepts ``algorithm: maddpg`` (Multi-Agent DDPG, off-policy with a single critic and without policy delay) and ``algorithm: mappo`` (Multi-Agent PPO, on-policy with a rollout buffer and a centralized value function). The learning examples ``example_02a`` to ``example_02e`` have the study cases ``base_maddpg`` and ``base_mappo``. The new setting ``seed`` in the learning config seeds the sampling of the MAPPO rollout and is copied from the seed of the study case if it is not given.
+  - **Algorithm settings under** ``algorithm`` (`#721 <https://github.com/assume-framework/assume/pull/721>`_): Settings that only some algorithms use, e.g. ``gradient_steps`` or ``clip_ratio``, are now set in an ``algorithm`` block together with the ``name`` of the algorithm. Settings that the chosen algorithm does not use raise an error. In the code, ``learning_config.algorithm`` holds the name and ``learning_config.algorithm_config`` the settings (``MATD3Config``, ``MADDPGConfig`` or ``MAPPOConfig``). See :doc:`learning_algorithm` for the settings of each algorithm.
+
+**Improvements:**
+  - **Deprecation of algorithm settings directly in the learning config** (`#721 <https://github.com/assume-framework/assume/pull/721>`_): Configs up to version 0.7.1 with the algorithm settings directly under ``learning_config`` still run, but raise a ``FutureWarning`` that shows the ``algorithm`` block to use instead. Code that reads or sets these settings on ``learning_config`` is forwarded to ``learning_config.algorithm_config``, also with a ``FutureWarning``.
+  - **Breaking:** ``get_actions`` **returns three values** (`#721 <https://github.com/assume-framework/assume/pull/721>`_): ``get_actions`` of the learning strategies now returns ``actions, noise, extra_data``. ``extra_data`` holds the data the algorithm needs per action in addition, for MAPPO the log probability, the action before squashing and the policy version, and is ``None`` for MATD3 and MADDPG. Custom learning strategies have to unpack three values and pass ``extra_data`` on with ``learning_role.add_actions_to_cache(unit_id, start, actions, noise, extra_data)``, otherwise MAPPO cannot train them.
+  - **Breaking: actor networks per algorithm** (`#721 <https://github.com/assume-framework/assume/pull/721>`_): Each algorithm declares the actor networks it supports in ``actor_architectures``, as MAPPO needs stochastic actors and MATD3 and MADDPG deterministic ones. ``actor_architecture_aliases`` was removed from ``assume.reinforcement_learning.algorithms``, use ``get_algorithm_class(name).get_actor_class(actor_architecture)`` from ``assume.reinforcement_learning.learning_role`` instead. The algorithms are registered by name in ``rl_algorithms``.
+
 0.7.1 - (7th December 2026)
 ============================
 

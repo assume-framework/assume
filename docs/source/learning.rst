@@ -132,7 +132,7 @@ In MATD3, the actor update is delayed relative to the critic (every ``policy_del
 In MADDPG, the actor is updated at every gradient step.
 In MAPPO, the actor is updated using the PPO clipped surrogate objective rather than the deterministic policy gradient.
 Please note that for off-policy algorithms (MATD3, MADDPG), the actor and critics are updated by sampling experience from the replay buffer where all interactions of the agents are stored.
-For the on-policy algorithm (MAPPO), a rollout buffer is used instead, and experiences are discarded after each policy update.
+For the on-policy algorithm (MAPPO), a rollout buffer is used instead, and experiences are discarded after each policy update, except for the last time step of the update window, whose next observation is still missing.
 You can find documentation of both buffer types in :ref:`replay-buffer` and :ref:`rollout-buffer`.
 
 .. _learning_implementation:
@@ -171,7 +171,8 @@ The Critic
 ----------
 
 The critic is used to calculate the loss of the actor. It constantly learns to evaluate the actions chosen by the actor
-based on global information. The following graph shows the information flow.
+based on global information. In MAPPO, the critic is a value function that evaluates the joint observation instead of the actions,
+and its estimates enter the advantages of the actor's PPO objective. The following graph shows the information flow.
 
 .. image:: img/CriticTask.jpg
     :align: center
