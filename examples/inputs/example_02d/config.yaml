@@ -77,7 +77,6 @@ base_mappo:
       gae_lambda: 0.95
       n_epochs: 4
       max_grad_norm: 0.5
-    actor_architecture: mlp
 
   markets_config:
     EOM:
@@ -124,8 +123,6 @@ base_maddpg:
       noise_scale: 1
       action_noise_schedule: linear
       noise_dt: 1
-      replay_buffer_size: 10000
-    actor_architecture: mlp
 
   markets_config:
     EOM:
