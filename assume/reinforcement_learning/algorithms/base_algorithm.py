@@ -346,13 +346,25 @@ class RLAlgorithm:
             f"{type(self).__name__} must implement update_policy()"
         )
 
+    def on_episode_start(self) -> None:
+        """Optional hook: prepare the strategies for the episode that is about to run.
+
+        Called by ``Learning.load_inter_episodic_data`` at the start of every training
+        and evaluation episode, after the strategies of the episode have registered
+        and the policy, the buffer and ``episodes_done`` have been loaded.
+
+        The default does nothing. Off-policy algorithms (DDPG, TD3) override this to
+        set the exploration of the newly created strategies for the episode.
+        """
+
     def on_episode_end(self) -> None:
         """Optional hook: finish the episode before its policy and buffer are stored.
 
         Called once per training episode by ``Learning.store_to_buffer_and_update``,
         right after the last scheduled policy update. The simulation is still
         running then, so an update made here is logged like any other and is part
-        of the policy that is stored afterwards.
+        of the policy that is stored afterwards. Unlike ``on_episode_start``, it is
+        not called in evaluation episodes, as they do not train.
 
         The default does nothing, so the buffer is carried over into the next
         episode, as off-policy algorithms (DDPG, TD3) need for their replay buffer.

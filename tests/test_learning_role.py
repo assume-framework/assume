@@ -238,7 +238,10 @@ def _new_training_episode_role():
         ),
     }
     role = Learning(config["learning_config"], start=start, end=end)
-    role.rl_strats["unit_1"] = LearningStrategy(**config, learning_role=role)
+    # register like a unit strategy does, so the algorithm sets up its noise
+    strategy = LearningStrategy(**config, learning_role=role)
+    strategy.unit_id = "unit_1"
+    role.register_strategy(strategy)
     return role
 
 
@@ -677,3 +680,52 @@ def test_load_inter_episodic_data_applies_noise_decay():
 
     # 2 of 4 learning episodes done -> half of the noise_dt is left
     assert strategy.action_noise.dt == pytest.approx(0.5)
+
+
+@pytest.mark.require_learning
+@pytest.mark.parametrize(
+    ("episodes_done", "continue_learning", "actor_loaded", "expected_mode"),
+    [
+        (0, False, False, True),  # still collecting initial experience
+        (1, False, False, False),  # initial experience collected
+        (0, True, True, False),  # continued learning with a trained actor
+        (0, True, False, True),  # continued learning, but this actor is new
+    ],
+)
+def test_episode_start_ends_initial_exploration(
+    episodes_done, continue_learning, actor_loaded, expected_mode
+):
+    from assume.reinforcement_learning.learning_utils import NormalActionNoise
+
+    learn = Learning(
+        LearningConfig(
+            train_freq="1h",
+            algorithm={"name": "matd3", "episodes_collecting_initial_experience": 1},
+            learning_mode=True,
+            continue_learning=continue_learning,
+            trained_policies_load_path="unused",
+            training_episodes=5,
+        ),
+        start=start,
+        end=end,
+    )
+    learn.initialize_policy = MagicMock()
+    # strategies of a new episode start in initial exploration mode
+    strategy = MagicMock(collect_initial_experience_mode=True)
+    strategy.action_noise = NormalActionNoise(action_dimension=2, dt=1)
+    strategy.actor.loaded = actor_loaded
+    learn.rl_strats["test_id"] = strategy
+
+    learn.load_inter_episodic_data(
+        {
+            "episodes_done": episodes_done,
+            "eval_episodes_done": 0,
+            "max_eval": {},
+            "all_eval": {},
+            "avg_all_eval": [],
+            "buffer": None,
+            "actors_and_critics": None,
+        }
+    )
+
+    assert strategy.collect_initial_experience_mode is expected_mode

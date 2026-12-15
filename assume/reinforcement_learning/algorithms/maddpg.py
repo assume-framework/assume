@@ -147,6 +147,37 @@ class DDPG(ActorCriticAlgorithm):
             dt=off_policy_config.noise_dt,
         )
 
+    def on_episode_start(self) -> None:
+        """Set the exploration of the strategies for the episode that starts.
+
+        The strategies are created anew in every episode, with the initial noise and
+        in initial exploration mode (see ``setup_strategy_noise``). This applies the
+        noise decay of the episode start, instead of waiting for the first policy
+        update, and ends the initial exploration once its episodes are done.
+        """
+        self.update_noise_decay(
+            self.get_progress_remaining(timestamp=self.learning_role.start)
+        )
+
+        if (
+            self.learning_role.episodes_done
+            >= self.episodes_collecting_initial_experience
+        ):
+            self.learning_role.turn_off_initial_exploration()
+        # In continue_learning mode, end it only for strategies with a loaded actor
+        elif self.learning_config.continue_learning:
+            self.learning_role.turn_off_initial_exploration(loaded_only=True)
+
+    def update_noise_decay(self, progress_remaining: float) -> None:
+        """Apply the noise decay of the given training progress to all strategies.
+
+        Args:
+            progress_remaining: The remaining training progress, between 0 and 1.
+        """
+        noise_decay = self.calc_noise_from_progress(progress_remaining)
+        for strategy in self.learning_role.rl_strats.values():
+            strategy.action_noise.update_noise_decay(noise_decay)
+
     def get_action(
         self, strategy: "LearningStrategy", obs: th.Tensor
     ) -> tuple[th.Tensor, th.Tensor, None]:
@@ -223,16 +254,14 @@ class DDPG(ActorCriticAlgorithm):
 
         # Update noise decay and learning rate based on training progress
         progress_remaining = self.get_progress_remaining()
-        updated_noise_decay = self.calc_noise_from_progress(progress_remaining)
+        self.update_noise_decay(progress_remaining)
         learning_rate = self.learning_role.calc_lr_from_progress(progress_remaining)
 
-        # Update learning rates and noise schedules for all strategies
         for strategy in strategies:
             self.update_learning_rate(
                 [strategy.critics.optimizer, strategy.actor.optimizer],
                 learning_rate=learning_rate,
             )
-            strategy.action_noise.update_noise_decay(updated_noise_decay)
 
         # Perform gradient updates for specified number of steps
         for step in range(self.algorithm_config.gradient_steps):

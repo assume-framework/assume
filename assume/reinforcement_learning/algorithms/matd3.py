@@ -81,13 +81,9 @@ class TD3(DDPG):
         ]
 
         # update noise decay and learning rate
-        updated_noise_decay = self.calc_noise_from_progress(
-            self.get_progress_remaining()
-        )
-
-        learning_rate = self.learning_role.calc_lr_from_progress(
-            self.get_progress_remaining()
-        )
+        progress_remaining = self.get_progress_remaining()
+        self.update_noise_decay(progress_remaining)
+        learning_rate = self.learning_role.calc_lr_from_progress(progress_remaining)
 
         # loop over all units to avoid update call for every gradient step, as it will be ambiguous
         for strategy in strategies:
@@ -98,7 +94,6 @@ class TD3(DDPG):
                 ],
                 learning_rate=learning_rate,
             )
-            strategy.action_noise.update_noise_decay(updated_noise_decay)
 
         for step in range(self.algorithm_config.gradient_steps):
             self.n_updates += 1

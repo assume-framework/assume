@@ -80,6 +80,8 @@ class PPO(ActorCriticAlgorithm):
         self.vf_coef = on_policy_config.vf_coef
         self.max_grad_norm = on_policy_config.max_grad_norm
 
+        self.uses_target_networks = False
+
         # Update counter
         self.n_updates = 0
         self.cumulative_gradient_steps = 0
@@ -349,37 +351,6 @@ class PPO(ActorCriticAlgorithm):
                 strategy.critics.parameters(),
                 lr=self.learning_role.calc_lr_from_progress(1),
             )
-
-    def extract_policy(self) -> dict:
-        """Extract all actor and critic networks into a dictionary.
-
-        Collects actor and critic networks from all learning strategies into
-        a structured dictionary.
-
-        Returns:
-            Dictionary containing all network components organized by type:
-                - 'actors': Primary actor networks
-                - 'critics': Primary critic networks
-                - Dimension information for reconstruction
-
-        Example:
-            >>> policy_dict = ppo.extract_policy()
-            >>> # Contains all networks ready for saving or transfer
-        """
-        actors = {}
-        critics = {}
-
-        for u_id, strategy in self.learning_role.rl_strats.items():
-            actors[u_id] = strategy.actor
-            critics[u_id] = strategy.critics
-
-        return {
-            "actors": actors,
-            "critics": critics,
-            "obs_dim": self.obs_dim,
-            "act_dim": self.act_dim,
-            "unique_obs_dim": self.unique_obs_dim,
-        }
 
     # =========================================================================
     # CORE TRAINING: POLICY UPDATE

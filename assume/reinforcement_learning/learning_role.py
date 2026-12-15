@@ -452,28 +452,9 @@ class Learning(Role):
                 "cumulative_gradient_steps", 0
             )
 
-        # Strategies are recreated each episode with the initial noise_dt, so apply the
-        # decay of the episode start instead of waiting for the first policy update.
-        # The schedule lives on the algorithm, because MAPPO has no action noise.
-        if hasattr(self.rl_algorithm, "calc_noise_from_progress"):
-            noise_decay = self.rl_algorithm.calc_noise_from_progress(
-                self.rl_algorithm.get_progress_remaining(timestamp=self.start)
-            )
-            for strategy in self.rl_strats.values():
-                action_noise = getattr(strategy, "action_noise", None)
-                if action_noise is not None:
-                    action_noise.update_noise_decay(noise_decay)
-
-        # Disable initial exploration if initial experience collection is complete or not performed.
-        if (
-            self.episodes_done
-            >= self.rl_algorithm.episodes_collecting_initial_experience
-        ):
-            self.turn_off_initial_exploration()
-
-        # In continue_learning mode, disable it only for loaded strategies
-        elif self.learning_config.continue_learning:
-            self.turn_off_initial_exploration(loaded_only=True)
+        # The strategies of this episode are registered and the policy is loaded, so
+        # the algorithm can prepare them, e.g. set their exploration (see DDPG)
+        self.rl_algorithm.on_episode_start()
 
     def get_inter_episodic_data(self):
         """Dump the inter-episodic data to a dict for storing across simulation runs.
