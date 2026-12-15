@@ -15,6 +15,11 @@ from assume.common.utils import SUPPORTED_SOLVERS
 
 logger = logging.getLogger(__name__)
 
+# pandas 3 stores text as `str`. PyPSA 1.x converts it back to `object` and
+# warns unless this option is set; PyPSA 2.0 drops the option and keeps `str`.
+if hasattr(pypsa.options.api, "legacy_string_dtype"):
+    pypsa.options.api.legacy_string_dtype = True
+
 
 def add_redispatch_generators(
     network: pypsa.Network,
@@ -143,11 +148,16 @@ def add_redispatch_storages(
 
     capacity = column("capacity", 0.0)
     max_soc = column("max_soc", 1.0)
-
+    storage_carriers = storages.get(
+        "technology", pd.Series("storage", index=storages.index)
+    ).fillna("storage")
+    network.add("Carrier", storage_carriers.unique())
     network.add(
         "StorageUnit",
         name=storages.index,
         bus=storages["node"],  # bus to which the storage is connected to
+        # technology as carrier, e.g. to decide later which storages may take part
+        carrier=storage_carriers,
         p_nom=p_nom,
         # closed until a bid opens it in the redispatch clearing
         p_max_pu=0.0,
