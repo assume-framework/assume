@@ -24,7 +24,7 @@ from assume.common.market_objects import MarketConfig
 from assume.units import Storage
 
 
-@pytest.fixture(params=["matd3", "maddpg"])
+@pytest.fixture(params=["mappo", "matd3", "maddpg"])
 def storage_unit(request) -> Storage:
     """
     Fixture to create a Storage unit instance with example parameters.

@@ -1206,9 +1206,46 @@ class MATD3Config(MADDPGConfig):
     target_noise_clip: float = 0.5
 
 
+@dataclass
+class MAPPOConfig(AlgorithmConfig):
+    """
+    Configuration for MAPPO hyperparameters.
+
+    These parameters control the PPO algorithm behavior such as clipping ranges,
+    number of optimization epochs, and loss coefficients.
+
+    Parameters:
+        clip_ratio (float): The clipping ratio for the PPO surrogate objective. Default is 0.1.
+        clip_range_vf (float | None): The clipping range for PPO value updates. Disabled by default.
+        entropy_coef (float): Coefficient for entropy term in loss. Default is 0.01.
+        gae_lambda (float): Lambda parameter for Generalized Advantage Estimation (GAE). Default is 0.95.
+        max_grad_norm (float): Maximum gradient norm for clipping. Default is 0.5.
+        vf_coef (float): Coefficient for value function term in loss. Default is 0.5.
+        n_epochs (int): Number of optimization epochs per rollout. Default is 10.
+        action_std_init (float): Initial Gaussian standard deviation before tanh squashing.
+            Remains learnable during training. Default is 1.0.
+    """
+
+    name = "mappo"
+
+    clip_ratio: float = 0.1
+    clip_range_vf: float | None = None
+    entropy_coef: float = 0.01
+    gae_lambda: float = 0.95
+    max_grad_norm: float = 0.5
+    vf_coef: float = 0.5
+    n_epochs: int = 10
+    action_std_init: float = 1.0
+
+    def __post_init__(self):
+        if not np.isfinite(self.action_std_init) or self.action_std_init <= 0:
+            raise ValueError("action_std_init must be finite and greater than zero")
+
+
 # Settings class of each available learning algorithm
 ALGORITHM_CONFIGS = {
-    config_class.name: config_class for config_class in (MATD3Config, MADDPGConfig)
+    config_class.name: config_class
+    for config_class in (MATD3Config, MADDPGConfig, MAPPOConfig)
 }
 
 # Top-level learning_config fields up to version 0.7.1 that are now algorithm settings
@@ -1253,8 +1290,9 @@ class LearningConfig:
         validation_episodes_interval (int): The interval (in episodes) at which validation episodes are run
             to evaluate the current policy's performance without training updates. Default is 5.
         train_freq (str): Defines the frequency in time steps at which the actor and critic networks are updated.
-            Accepts time strings like "24h" for 24 hours or "1d" for 1 day. Default is "24h".
-        batch_size (int): The batch size of experiences sampled from the replay buffer for each training update.
+            For MAPPO, this is also the length of the rollout. Accepts time strings like "24h" for 24 hours or "1d" for 1 day. Default is "24h".
+        batch_size (int): The batch size of experiences sampled from the replay buffer for each training update, for MAPPO
+            the size of the minibatches the rollout is split into.
             Larger batches provide more stable gradients but require more memory. In environments with many learning agents we advise small batch sizes.
             Default is 128.
         learning_rate (float): The learning rate (step size) for the optimizer, which controls how much the
@@ -1269,14 +1307,15 @@ class LearningConfig:
             training is terminated early. Default is 0.05. Only available if early_stopping_steps is set.
 
         algorithm (str | dict | AlgorithmConfig): The learning algorithm and its settings. Either the name of the
-            algorithm ("matd3" or "maddpg") to use its default settings, or a dict with the "name" and the
-            settings that differ from the defaults (see MATD3Config and MADDPGConfig). Settings
+            algorithm ("matd3", "maddpg" or "mappo") to use its default settings, or a dict with the "name" and the
+            settings that differ from the defaults (see MATD3Config, MADDPGConfig and MAPPOConfig). Settings
             that the chosen algorithm does not use are rejected. After initialization, this holds the name and
             algorithm_config holds the settings. Default is "matd3".
         gamma (float): The discount factor for future rewards, ranging from 0 to 1. Higher values give more
             weight to long-term rewards in decision-making. Default is 0.99.
         actor_architecture (str): The architecture of the neural networks used for the actors. Options include
             "mlp" (Multi-Layer Perceptron) and "lstm" (Long Short-Term Memory). Default is "mlp".
+        seed (int | None): Seed for rollout sampling. Replay sampling uses the global NumPy stream, which the study-case seed already sets. Copied from the study-case seed when omitted. Default is None.
 
     Configs up to version 0.7.1 with the algorithm settings at the top level are converted by from_dict.
     """
@@ -1303,6 +1342,7 @@ class LearningConfig:
     algorithm: str | dict | AlgorithmConfig = "matd3"
     gamma: float = 0.99
     actor_architecture: str = "mlp"
+    seed: int | None = None
 
     algorithm_config: AlgorithmConfig = field(init=False)
 

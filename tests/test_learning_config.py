@@ -15,6 +15,7 @@ from assume.common.base import (
     LEGACY_ALGORITHM_KEYS,
     LearningConfig,
     MADDPGConfig,
+    MAPPOConfig,
     MATD3Config,
 )
 
@@ -23,6 +24,19 @@ from assume.common.base import (
 def show_every_deprecation():
     # Each deprecation message is shown once per process, but every test expects its own
     base._shown_deprecations.clear()
+
+
+@pytest.mark.parametrize("std", [0.0, -0.1, float("nan"), float("inf")])
+def test_on_policy_rejects_invalid_initial_action_std(std):
+    with pytest.raises(ValueError, match="action_std_init"):
+        LearningConfig(algorithm={"name": "mappo", "action_std_init": std})
+
+
+def test_on_policy_initial_action_std_survives_config_roundtrip():
+    learning_dict = {"algorithm": {"name": "mappo", "action_std_init": 0.2}}
+    restored = LearningConfig(**yaml.safe_load(yaml.safe_dump(learning_dict)))
+    assert restored.algorithm_config.action_std_init == 0.2
+    assert MAPPOConfig().action_std_init == 1.0
 
 
 @pytest.fixture
@@ -48,6 +62,7 @@ def all_off_policy_values():
     [
         ("matd3", MATD3Config),
         ("maddpg", MADDPGConfig),
+        ("mappo", MAPPOConfig),
     ],
 )
 def test_accepts_nested_algorithm_config(algorithm, config_class):
@@ -79,6 +94,12 @@ def test_migrates_legacy_fields_into_chosen_algorithm():
     with pytest.warns(FutureWarning):
         config = LearningConfig.from_dict({"algorithm": "maddpg", "gradient_steps": 7})
     assert config.algorithm_config == MADDPGConfig(gradient_steps=7)
+
+
+def test_rejects_legacy_fields_not_used_by_algorithm():
+    with pytest.warns(FutureWarning):
+        with pytest.raises(ValueError, match="not used by 'mappo'"):
+            LearningConfig.from_dict({"algorithm": "mappo", "gradient_steps": 7})
 
 
 def test_does_not_modify_input():
@@ -116,7 +137,7 @@ def test_rejects_unknown_keys(unknown_key):
         )
 
 
-@pytest.mark.parametrize("algorithm", ["matd3", "maddpg"])
+@pytest.mark.parametrize("algorithm", ["matd3", "maddpg", "mappo"])
 def test_rejects_unknown_nested_keys(algorithm):
     with pytest.raises(ValueError, match="not used by"):
         LearningConfig(algorithm={"name": algorithm, "unknown_parameter": 123})
@@ -127,6 +148,9 @@ def test_rejects_unknown_nested_keys(algorithm):
     [
         ("maddpg", "policy_delay"),
         ("maddpg", "target_noise_clip"),
+        ("mappo", "gradient_steps"),
+        ("mappo", "exploration_noise_std"),
+        ("matd3", "n_epochs"),
     ],
 )
 def test_rejects_settings_of_other_algorithms(algorithm, key):
@@ -145,7 +169,7 @@ def test_rejects_algorithm_block_without_name():
 
 
 def test_accepts_existing_nested_configs():
-    for algorithm_config in (MATD3Config(gradient_steps=7), MADDPGConfig(tau=0.1)):
+    for algorithm_config in (MATD3Config(gradient_steps=7), MAPPOConfig(n_epochs=3)):
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             config = LearningConfig(algorithm=algorithm_config)
@@ -189,11 +213,11 @@ def test_moved_attributes_are_forwarded(key):
 
 
 def test_moved_attributes_of_other_algorithms_raise():
-    config = LearningConfig(algorithm="maddpg")
-    with pytest.raises(AttributeError, match="'maddpg' has no setting 'policy_delay'"):
-        config.policy_delay
-    with pytest.raises(AttributeError, match="'maddpg' has no setting 'policy_delay'"):
-        config.policy_delay = 1
+    config = LearningConfig(algorithm="mappo")
+    with pytest.raises(AttributeError, match="'mappo' has no setting 'gradient_steps'"):
+        config.gradient_steps
+    with pytest.raises(AttributeError, match="'mappo' has no setting 'gradient_steps'"):
+        config.gradient_steps = 1
 
 
 def test_legacy_warning_is_shown_once():

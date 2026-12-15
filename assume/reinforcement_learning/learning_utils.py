@@ -172,7 +172,7 @@ def _get_linear_layer_indices(state_dict: dict, prefix: str) -> list[int]:
 
 
 def _get_network_prefixes(state_dict: dict) -> list[str]:
-    known = ("q_layers", "q1_layers", "q2_layers")
+    known = ("q_layers", "q1_layers", "q2_layers", "v_layers")
     return [p for p in known if f"{p}.0.weight" in state_dict]
 
 
@@ -378,6 +378,23 @@ def xavier_init_weights(module: th.nn.Module) -> None:
     """
     if isinstance(module, th.nn.Linear):
         th.nn.init.xavier_uniform_(module.weight)
+        th.nn.init.zeros_(module.bias)
+
+
+def orthogonal_init_weights(module: th.nn.Module, gain: float = 1.0) -> None:
+    """Apply orthogonal initialisation to a single Linear layer.
+
+    Orthogonal initialisation is the standard choice for PPO because it
+    preserves gradient norms better than Xavier when combined with ReLU
+    activations and a Gaussian policy head.
+
+    Args:
+        module: An ``nn.Linear`` layer to initialise.
+        gain: Scaling factor for the weight matrix.  Common choices:
+            ``sqrt(2)`` for hidden layers, ``0.01`` for the output / policy head.
+    """
+    if isinstance(module, th.nn.Linear):
+        th.nn.init.orthogonal_(module.weight, gain=gain)
         th.nn.init.zeros_(module.bias)
 
 

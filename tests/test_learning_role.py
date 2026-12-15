@@ -82,7 +82,7 @@ def test_learning_init():
 @pytest.mark.require_learning
 @pytest.mark.parametrize(
     ("algorithm", "expected_class"),
-    [("matd3", "TD3"), ("maddpg", "DDPG")],
+    [("matd3", "TD3"), ("maddpg", "DDPG"), ("mappo", "PPO")],
 )
 def test_learning_role_creates_configured_algorithm(algorithm, expected_class):
     learn = Learning(
@@ -103,7 +103,7 @@ def test_every_algorithm_config_has_an_algorithm_class():
 
 @pytest.mark.require_learning
 def test_unknown_algorithm_lists_supported_algorithms():
-    with pytest.raises(ValueError, match=r"'mapo' unknown.*'matd3', 'maddpg'"):
+    with pytest.raises(ValueError, match=r"'mapo' unknown.*'matd3', 'maddpg', 'mappo'"):
         get_algorithm_class("mapo")
 
 
@@ -118,11 +118,11 @@ def test_actor_architecture_must_be_declared_by_the_algorithm():
     assert FancyTD3.get_actor_class("fancy") is MLPActor
 
     with pytest.raises(
-        ValueError, match=r"'fancy' is not available for DDPG.*\['mlp', 'lstm'\]"
+        ValueError, match=r"'fancy' is not available for PPO.*\['mlp', 'lstm'\]"
     ):
         Learning(
             LearningConfig(
-                algorithm="maddpg",
+                algorithm="mappo",
                 actor_architecture="fancy",
                 learning_mode=True,
                 training_episodes=3,

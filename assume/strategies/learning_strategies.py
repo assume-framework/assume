@@ -260,9 +260,12 @@ class TorchLearningStrategy(LearningStrategy):
             return self.learning_role.rl_algorithm.get_action(self, next_observation)
 
         # A final inference run does not create an RL algorithm. Use the actor
-        # loaded by ``load_actor_params`` directly.
+        # loaded by ``load_actor_params`` directly and keep PPO deterministic.
         with th.no_grad():
-            action = self.actor(next_observation)
+            if self.algorithm == "mappo":
+                action = self.actor(next_observation, deterministic=True)
+            else:
+                action = self.actor(next_observation)
 
         noise = th.zeros_like(action, dtype=self.float_type)
         return action, noise, None

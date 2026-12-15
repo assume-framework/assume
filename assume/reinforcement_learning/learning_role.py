@@ -21,6 +21,7 @@ from assume.common.utils import (
 )
 from assume.reinforcement_learning.algorithms.base_algorithm import RLAlgorithm
 from assume.reinforcement_learning.algorithms.maddpg import DDPG
+from assume.reinforcement_learning.algorithms.mappo import PPO
 from assume.reinforcement_learning.algorithms.matd3 import TD3
 from assume.reinforcement_learning.learning_utils import (
     linear_schedule_func,
@@ -34,6 +35,7 @@ logger = logging.getLogger(__name__)
 rl_algorithms: dict[str, type[RLAlgorithm]] = {
     "matd3": TD3,
     "maddpg": DDPG,
+    "mappo": PPO,
 }
 
 
@@ -445,6 +447,10 @@ class Learning(Role):
         self.rl_algorithm.buffer = inter_episodic_data["buffer"]
 
         self.initialize_policy(inter_episodic_data["actors_and_critics"])
+        if hasattr(self.rl_algorithm, "cumulative_gradient_steps"):
+            self.rl_algorithm.cumulative_gradient_steps = inter_episodic_data.get(
+                "cumulative_gradient_steps", 0
+            )
 
         # The strategies of this episode are registered and the policy is loaded, so
         # the algorithm can prepare them, e.g. set their exploration (see DDPG)
@@ -467,6 +473,9 @@ class Learning(Role):
             "avg_all_eval": self.avg_rewards,
             "buffer": self.rl_algorithm.buffer,
             "actors_and_critics": self.rl_algorithm.extract_policy(),
+            "cumulative_gradient_steps": getattr(
+                self.rl_algorithm, "cumulative_gradient_steps", 0
+            ),
         }
 
     def turn_off_initial_exploration(self, loaded_only=False) -> None:

@@ -3,12 +3,14 @@
 # SPDX-License-Identifier: MIT
 
 
+import numpy as np
 import torch as th
 from torch import nn
 from torch.nn import functional as F
 
 from assume.reinforcement_learning.learning_utils import (
     activation_function_limit,
+    orthogonal_init_weights,
     xavier_init_weights,
 )
 
@@ -170,6 +172,54 @@ class CriticDDPG(Critic):
         return xu
 
 
+class CriticPPO(Critic):
+    """Initialize parameters and build PPO value network.
+
+    Args:
+        n_agents: Number of agents.
+        obs_dim: Dimension of observation per agent.
+        float_type: Data type for parameters.
+        unique_obs_dim: Dimension of agent-specific observations.
+    """
+
+    def __init__(
+        self,
+        n_agents: int,
+        obs_dim: int,
+        float_type,
+        unique_obs_dim: int,
+    ):
+        super().__init__(
+            n_agents=n_agents,
+            obs_dim=obs_dim,
+            act_dim=0,
+            float_type=float_type,
+            unique_obs_dim=unique_obs_dim,
+        )
+
+        # V-network
+        self.v_layers = self._build_q_network()
+
+        # Initialize weights properly
+        self._init_weights()
+
+    def _init_weights(self) -> None:
+        """Apply orthogonal initialisation: sqrt(2) gain for hidden layers, 1.0 for the value head."""
+        linear_layers = [
+            layer for layer in self.v_layers if isinstance(layer, nn.Linear)
+        ]
+        for layer in linear_layers[:-1]:
+            orthogonal_init_weights(layer, gain=np.sqrt(2))
+        orthogonal_init_weights(linear_layers[-1], gain=1.0)
+
+    def forward(self, obs: th.Tensor) -> th.Tensor:
+        """Returns V value."""
+        x = obs
+        for layer in self.v_layers:
+            x = layer(x)
+        return x
+
+
 class Actor(nn.Module):
     """Parent class for actor networks."""
 
@@ -299,3 +349,279 @@ class LSTMActor(Actor):
             x = x.squeeze(0)
 
         return x
+
+
+class ActorPPO(nn.Module):
+    """PPO Actor network with stochastic policy (Gaussian)."""
+
+    def __init__(
+        self,
+        obs_dim: int,
+        act_dim: int,
+        float_type,
+        log_std_init: float = 0.0,
+        *args,
+        **kwargs,
+    ):
+        super().__init__()
+
+        self.act_dim = act_dim
+        self.float_type = float_type
+
+        self.activation = "tanh"  # or "softsign", "sigmoid", "relu"
+
+        if self.activation not in activation_function_limit:
+            raise ValueError(
+                f"Activation '{self.activation}' not supported! Supported: {list(activation_function_limit.keys())}"
+            )
+
+        self.min_output = activation_function_limit[self.activation]["min"]
+        self.max_output = activation_function_limit[self.activation]["max"]
+        self.activation_function = activation_function_limit[self.activation]["func"]
+
+        # Policy network (outputs mean)
+        self.FC1 = nn.Linear(obs_dim, 256, dtype=float_type)
+        self.FC2 = nn.Linear(256, 128, dtype=float_type)
+        self.mean_layer = nn.Linear(128, act_dim, dtype=float_type)
+
+        # Learnable log standard deviation
+        self.log_std = nn.Parameter(th.ones(act_dim, dtype=float_type) * log_std_init)
+
+        self._init_weights()
+
+    def _init_weights(self) -> None:
+        """Apply orthogonal initialisation with appropriate gains."""
+        orthogonal_init_weights(self.FC1, gain=np.sqrt(2))
+        orthogonal_init_weights(self.FC2, gain=np.sqrt(2))
+        orthogonal_init_weights(self.mean_layer, gain=0.01)
+
+    def forward(self, obs: th.Tensor, deterministic: bool = False) -> th.Tensor:
+        """Forward pass"""
+        mean, log_std = self.get_distribution(obs)
+
+        if deterministic:
+            return th.tanh(mean)
+
+        std = log_std.exp()
+        latent_action = mean + std * th.randn_like(mean)
+        return th.tanh(latent_action)
+
+    def get_distribution(self, obs: th.Tensor) -> tuple[th.Tensor, th.Tensor]:
+        """Get the policy distribution parameters."""
+        x = F.relu(self.FC1(obs))
+        x = F.relu(self.FC2(x))
+        mean = self.mean_layer(x)
+        log_std = self.log_std.expand_as(mean)
+
+        return mean, log_std
+
+    def get_action_and_log_prob(
+        self,
+        obs: th.Tensor,
+        deterministic: bool = False,
+        return_latent: bool = False,
+    ) -> tuple[th.Tensor, th.Tensor] | tuple[th.Tensor, th.Tensor, th.Tensor]:
+        """Sample action and compute log probability.
+
+        Args:
+            obs: Observations.
+            deterministic: If True, return mean action.
+            return_latent: Also return the pre-tanh sample for rollout storage.
+
+        Returns:
+            Tuple of (action, log_prob), with the latent sample when requested.
+        """
+        mean, log_std = self.get_distribution(obs)
+        std = log_std.exp()
+
+        if deterministic:
+            latent_action = mean
+        else:
+            latent_action = mean + std * th.randn_like(mean)
+
+        action = th.tanh(latent_action)
+        log_prob = self._compute_squashed_log_prob(latent_action, mean, std)
+
+        if return_latent:
+            return action, log_prob, latent_action
+        return action, log_prob
+
+    def evaluate_actions(
+        self,
+        obs: th.Tensor,
+        actions: th.Tensor,
+        latent_actions: th.Tensor | None = None,
+    ) -> tuple[th.Tensor, th.Tensor]:
+        """Evaluate log probability and entropy for given actions.
+
+        Used during PPO update to compute importance ratio.
+
+        Args:
+            obs: Observations.
+            actions: Actions to evaluate.
+            latent_actions: Stored pre-tanh samples, preserving saturated actions.
+
+        Returns:
+            Tuple of (log_prob, entropy).
+        """
+        mean, log_std = self.get_distribution(obs)
+        std = log_std.exp()
+
+        if latent_actions is None:
+            log_prob = self._compute_log_prob(actions, mean, std)
+        else:
+            log_prob = self._compute_squashed_log_prob(latent_actions, mean, std)
+
+        # Reparameterized samples give the current policy's entropy gradient;
+        # fixed rollout actions would instead differentiate cross-entropy.
+        entropy_sample = mean + std * th.randn_like(mean)
+        entropy = -self._compute_squashed_log_prob(entropy_sample, mean, std)
+
+        return log_prob, entropy
+
+    def _compute_log_prob(
+        self,
+        actions: th.Tensor,
+        mean: th.Tensor,
+        std: th.Tensor,
+    ) -> th.Tensor:
+        """Compute log probability under the tanh-squashed Gaussian policy."""
+        epsilon = th.finfo(actions.dtype).eps
+        bounded_actions = actions.clamp(-1.0 + epsilon, 1.0 - epsilon)
+        latent_actions = th.atanh(bounded_actions)
+        return self._compute_squashed_log_prob(latent_actions, mean, std)
+
+    @staticmethod
+    def _compute_squashed_log_prob(
+        latent_actions: th.Tensor,
+        mean: th.Tensor,
+        std: th.Tensor,
+    ) -> th.Tensor:
+        """Apply the tanh change-of-variables correction to Gaussian log-probability."""
+        distribution = th.distributions.Normal(mean, std)
+        gaussian_log_prob = distribution.log_prob(latent_actions)
+        log_squash_derivative = 2 * (
+            np.log(2.0) - latent_actions - F.softplus(-2 * latent_actions)
+        )
+        return (gaussian_log_prob - log_squash_derivative).sum(dim=-1)
+
+
+class LSTMActorPPO(ActorPPO):
+    """PPO Actor network with LSTM architecture and stochastic policy (Gaussian)."""
+
+    def __init__(
+        self,
+        obs_dim: int,
+        act_dim: int,
+        float_type,
+        unique_obs_dim: int,
+        num_timeseries_obs_dim: int,
+        log_std_init: float = 0.0,
+        *args,
+        **kwargs,
+    ):
+        # Initialize ActorPPO params
+        nn.Module.__init__(self)  # Don't call ActorPPO.__init__ to avoid FC creation
+
+        self.act_dim = act_dim
+        self.float_type = float_type
+        self.unique_obs_dim = unique_obs_dim
+        self.num_timeseries_obs_dim = num_timeseries_obs_dim
+
+        self.activation = "tanh"
+        self.min_output = activation_function_limit[self.activation]["min"]
+        self.max_output = activation_function_limit[self.activation]["max"]
+        self.activation_function = activation_function_limit[self.activation]["func"]
+
+        # Compute timeseries length for LSTM
+        try:
+            self.timeseries_len = int(
+                (obs_dim - unique_obs_dim) / num_timeseries_obs_dim
+            )
+        except Exception as e:
+            raise ValueError(
+                f"Using LSTM but not providing correctly shaped timeseries: Expected integer as unique timeseries length, got {(obs_dim - unique_obs_dim) / num_timeseries_obs_dim} instead."
+            ) from e
+
+        # LSTM Layers
+        self.LSTM1 = nn.LSTMCell(num_timeseries_obs_dim, 8, dtype=float_type)
+        self.LSTM2 = nn.LSTMCell(8, 16, dtype=float_type)
+
+        # Fully Connected Layers
+        self.FC1 = nn.Linear(
+            self.timeseries_len * 16 + unique_obs_dim, 128, dtype=float_type
+        )
+        self.mean_layer = nn.Linear(128, act_dim, dtype=float_type)
+
+        # Learnable log standard deviation
+        self.log_std = nn.Parameter(th.ones(act_dim, dtype=float_type) * log_std_init)
+
+        self._init_weights()
+
+    def _init_weights(self) -> None:
+        """Apply orthogonal initialisation."""
+        for m in self.modules():
+            if isinstance(m, nn.LSTMCell):
+                nn.init.orthogonal_(m.weight_ih, gain=1.0)
+                nn.init.orthogonal_(m.weight_hh, gain=1.0)
+                nn.init.zeros_(m.bias_ih)
+                nn.init.zeros_(m.bias_hh)
+        orthogonal_init_weights(self.FC1, gain=np.sqrt(2))
+        orthogonal_init_weights(self.mean_layer, gain=0.01)
+
+    def _compute_mean(self, obs: th.Tensor) -> th.Tensor:
+        """Compute policy mean action from LSTM features."""
+        if obs.dim() not in (1, 2):
+            raise ValueError(
+                f"LSTMCell: Expected input to be 1D or 2D, got {obs.dim()}D instead"
+            )
+
+        is_batched = obs.dim() == 2
+        if not is_batched:
+            obs = obs.unsqueeze(0)
+
+        # Split observation into time series and stationary parts
+        x1, x2 = obs.split(
+            [obs.shape[1] - self.unique_obs_dim, self.unique_obs_dim], dim=1
+        )
+        x1 = x1.reshape(-1, self.num_timeseries_obs_dim, self.timeseries_len)
+
+        # Initial hidden states
+        batch_size = x1.size(0)
+        h_t = th.zeros(batch_size, 8, dtype=self.float_type, device=obs.device)
+        c_t = th.zeros(batch_size, 8, dtype=self.float_type, device=obs.device)
+
+        h_t2 = th.zeros(batch_size, 16, dtype=self.float_type, device=obs.device)
+        c_t2 = th.zeros(batch_size, 16, dtype=self.float_type, device=obs.device)
+
+        outputs = []
+
+        # LSTM Loop
+        for time_step in x1.split(1, dim=2):
+            # x1 is (Batch, Features, Time) -> split on Time dim=2
+            # time_step is (Batch, Features, 1) -> reshape to (Batch, Features)
+            time_step = time_step.reshape(batch_size, self.num_timeseries_obs_dim)
+            h_t, c_t = self.LSTM1(time_step, (h_t, c_t))
+            h_t2, c_t2 = self.LSTM2(h_t, (h_t2, c_t2))
+            outputs.append(h_t2)
+
+        # Concatenate LSTM outputs
+        outputs = th.cat(outputs, dim=1)
+
+        # Concatenate with stationary observations
+        x = th.cat((outputs, x2), dim=1)
+
+        # FC Layers
+        x = F.relu(self.FC1(x))
+        mean = self.mean_layer(x)
+
+        if not is_batched:
+            mean = mean.squeeze(0)
+
+        return mean
+
+    def get_distribution(self, obs: th.Tensor) -> tuple[th.Tensor, th.Tensor]:
+        """Get policy distribution parameters from LSTM path."""
+        mean = self._compute_mean(obs)
+        log_std = self.log_std.expand_as(mean)
+        return mean, log_std
