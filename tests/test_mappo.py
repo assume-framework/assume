@@ -272,6 +272,7 @@ def test_mappo_saves_registration_order_as_u_id_order(learning_role_n, tmp_path)
         assert json.load(f)["u_id_order"] == registration_order
 
 
+@pytest.mark.require_learning
 def test_mappo_gradient_steps_accumulate_across_updates(learning_role_n):
     learning_role_n.initialize_policy()
     algorithm = learning_role_n.rl_algorithm
@@ -287,6 +288,7 @@ def test_mappo_gradient_steps_accumulate_across_updates(learning_role_n):
     assert learning_role_n.rl_algorithm.cumulative_gradient_steps == 3
 
 
+@pytest.mark.require_learning
 def test_mappo_algorithm_class(learning_role_n):
     """initialize_policy creates a PPO instance as the rl_algorithm."""
     learning_role_n.initialize_policy()
