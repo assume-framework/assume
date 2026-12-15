@@ -15,20 +15,22 @@ base:
     trained_policies_save_path: null
     trained_policies_load_path: null
     max_bid_price: 100
-    algorithm: matd3
     learning_rate: 0.001
     training_episodes: 100
-    episodes_collecting_initial_experience: 5
     train_freq: 100h
-    gradient_steps: 10
     batch_size: 128
     gamma: 0.99
     device: cpu
-    action_noise_schedule: linear
-    noise_sigma: 0.1
-    noise_scale: 1
-    noise_dt: 1
     validation_episodes_interval: 5
+
+    algorithm:
+      name: matd3
+      episodes_collecting_initial_experience: 5
+      gradient_steps: 10
+      noise_sigma: 0.1
+      noise_scale: 1
+      action_noise_schedule: linear
+      noise_dt: 1
 
   markets_config:
     EOM:
@@ -60,22 +62,24 @@ base_lstm:
     continue_learning: false
     trained_policies_save_path: null
     max_bid_price: 100
-    algorithm: matd3
     learning_rate: 0.001
     training_episodes: 50
-    episodes_collecting_initial_experience: 5
     train_freq: 24h
-    gradient_steps: 24
     batch_size: 256
     gamma: 0.99
     device: cpu
-    noise_sigma: 0.1
-    noise_scale: 1
-    noise_dt: 1
     validation_episodes_interval: 5
     early_stopping_steps: 10
     early_stopping_threshold: 0.05
     actor_architecture: lstm
+
+    algorithm:
+      name: matd3
+      episodes_collecting_initial_experience: 5
+      gradient_steps: 24
+      noise_sigma: 0.1
+      noise_scale: 1
+      noise_dt: 1
 
   markets_config:
     EOM:
@@ -107,20 +111,22 @@ tiny:
     continue_learning: false
     trained_policies_save_path: null
     max_bid_price: 100
-    algorithm: matd3
     learning_rate: 0.001
     training_episodes: 10
-    episodes_collecting_initial_experience: 3
     train_freq: 24h
-    gradient_steps: 24
     batch_size: 64
     gamma: 0.99
     device: cpu
-    noise_sigma: 0.1
-    noise_scale: 1
-    noise_dt: 1
     validation_episodes_interval: 5
     actor_architecture: mlp
+
+    algorithm:
+      name: matd3
+      episodes_collecting_initial_experience: 3
+      gradient_steps: 24
+      noise_sigma: 0.1
+      noise_scale: 1
+      noise_dt: 1
 
   markets_config:
     EOM:
