@@ -2,18 +2,26 @@
 #
 # SPDX-License-Identifier: MIT
 
+
 import torch as th
 from torch import nn
 from torch.nn import functional as F
 
+from assume.reinforcement_learning.learning_utils import (
+    activation_function_limit,
+    xavier_init_weights,
+)
 
-class CriticTD3(nn.Module):
-    """Initialize parameters and build model.
+
+class Critic(nn.Module):
+    """Base Critic class handling architecture generation and initialization.
 
     Args:
         n_agents (int): Number of agents
-        obs_dim (int): Dimension of each state
-        act_dim (int): Dimension of each action
+        obs_dim (int): Dimension of observation per agent
+        act_dim: Dimension of action per agent
+        float_type: Data type for parameters
+        unique_obs_dim: Dimension of agent-specific observations
     """
 
     def __init__(
@@ -26,8 +34,11 @@ class CriticTD3(nn.Module):
     ):
         super().__init__()
 
+        # Calculate total (centralized) dimensions
         self.obs_dim = obs_dim + unique_obs_dim * (n_agents - 1)
         self.act_dim = act_dim * n_agents
+
+        self.float_type = float_type
 
         # Select proper architecture based on `n_agents`
         if n_agents <= 20:
@@ -36,119 +47,105 @@ class CriticTD3(nn.Module):
             hidden_sizes = [512, 256, 128]  # Medium network
         else:
             hidden_sizes = [1024, 512, 256, 128]  # Deeper network for large `n_agents`
+        self.hidden_sizes = hidden_sizes
 
-        # First Q-network (Q1)
-        self.q1_layers = self._build_q_network(hidden_sizes, float_type)
-
-        # Second Q-network (Q2) for double Q-learning
-        self.q2_layers = self._build_q_network(hidden_sizes, float_type)
-
-        # Initialize weights properly
-        self._init_weights()
-
-    def _build_q_network(self, hidden_sizes, float_type):
-        """
-        Dynamically creates a Q-network given the chosen hidden layer sizes.
-        """
+    def _build_q_network(self) -> nn.ModuleList:
+        """Dynamically create a Q-network given the chosen hidden layer sizes."""
         layers = nn.ModuleList()
         input_dim = (
             self.obs_dim + self.act_dim
         )  # Input includes all observations and actions
 
-        for h in hidden_sizes:
-            layers.append(nn.Linear(input_dim, h, dtype=float_type))
+        for h in self.hidden_sizes:
+            layers.append(nn.Linear(input_dim, h, dtype=self.float_type))
+            layers.append(nn.ReLU())
             input_dim = h
-        layers.append(nn.Linear(input_dim, 1, dtype=float_type))  # Output Q-value
+        layers.append(nn.Linear(input_dim, 1, dtype=self.float_type))  # Output Q-value
 
         return layers
 
     def _init_weights(self):
-        """Apply Xavier initialization to all layers."""
+        """Apply Xavier uniform initialisation to all Linear layers."""
+        self.apply(xavier_init_weights)
 
-        def init_layer(m):
-            if isinstance(m, nn.Linear):
-                nn.init.xavier_uniform_(m.weight)
-                nn.init.zeros_(m.bias)
 
-        self.apply(init_layer)
+class CriticTD3(Critic):
+    """Initialize parameters and build model.
 
-    def forward(self, obs, actions):
-        """
-        Forward pass through both Q-networks.
-        """
+    Args:
+        n_agents: Number of agents.
+        obs_dim: Dimension of each state.
+        act_dim: Dimension of each action.
+        float_type: Data type for parameters.
+        unique_obs_dim: Dimension of agent-specific observations.
+    """
+
+    def __init__(
+        self,
+        n_agents: int,
+        obs_dim: int,
+        act_dim: int,
+        float_type,
+        unique_obs_dim: int,
+    ):
+        super().__init__(n_agents, obs_dim, act_dim, float_type, unique_obs_dim)
+
+        # First Q-network (Q1)
+        self.q1_layers = self._build_q_network()
+
+        # Second Q-network (Q2) for double Q-learning
+        self.q2_layers = self._build_q_network()
+
+        # Initialize weights properly
+        self._init_weights()
+
+    def forward(
+        self, obs: th.Tensor, actions: th.Tensor
+    ) -> tuple[th.Tensor, th.Tensor]:
+        """Forward pass through both Q-networks."""
         xu = th.cat([obs, actions], dim=1)  # Concatenate obs & actions
 
         # Compute Q1
         x1 = xu
-        for layer in self.q1_layers[:-1]:  # All hidden layers
-            x1 = F.relu(layer(x1))
-        x1 = self.q1_layers[-1](x1)  # Output layer (no activation)
+        for layer in self.q1_layers:
+            x1 = layer(x1)
 
-        # Compute Q2
         x2 = xu
-        for layer in self.q2_layers[:-1]:  # All hidden layers
-            x2 = F.relu(layer(x2))
-        x2 = self.q2_layers[-1](x2)  # Output layer (no activation)
+        for layer in self.q2_layers:
+            x2 = layer(x2)
 
         return x1, x2
 
-    def q1_forward(self, obs, actions):
-        """
-        Compute only Q1 (used during actor updates).
-        """
+    def q1_forward(self, obs: th.Tensor, actions: th.Tensor) -> th.Tensor:
+        """Compute only Q1 (used during actor updates)."""
         x = th.cat([obs, actions], dim=1)
 
-        for layer in self.q1_layers[:-1]:  # All hidden layers
-            x = F.relu(layer(x))
-
-        x = self.q1_layers[-1](x)  # Output layer (no activation)
+        for layer in self.q1_layers:
+            x = layer(x)
 
         return x
 
 
 class Actor(nn.Module):
-    """
-    Parent class for actor networks.
-    """
-
-    activation_function_limit = {
-        "softsign": (-1, 1),
-        "tanh": (-1, 1),
-        "sigmoid": (0, 1),
-        "relu": (0, float("inf")),
-    }
-
-    activation_function_map = {
-        "softsign": F.softsign,
-        "tanh": th.tanh,
-        "sigmoid": th.sigmoid,
-        "relu": F.relu,
-    }
+    """Parent class for actor networks."""
 
     def __init__(self):
         super().__init__()
 
         self.activation = "softsign"  # or "tanh", "sigmoid", "relu"
 
-        if self.activation not in self.activation_function_limit:
+        if self.activation not in activation_function_limit:
             raise ValueError(
-                f"Activation '{self.activation}' not supported! Supported: {list(self.activation_function_limit.keys())}"
+                f"Activation '{self.activation}' not supported! Supported: {list(activation_function_limit.keys())}"
             )
-        self.min_output, self.max_output = self.activation_function_limit[
-            self.activation
-        ]
 
-        self.activation_function = self.activation_function_map.get(self.activation)
-        if self.activation_function is None:
-            raise ValueError(
-                f"Activation '{self.activation}' not implemented in forward pass!"
-            )
+        self.min_output = activation_function_limit[self.activation]["min"]
+        self.max_output = activation_function_limit[self.activation]["max"]
+        self.activation_function = activation_function_limit[self.activation]["func"]
 
 
 class MLPActor(Actor):
-    """
-    The neurnal network for the MLP actor.
-    """
+    """The neural network for the MLP actor."""
 
     def __init__(self, obs_dim: int, act_dim: int, float_type, *args, **kwargs):
         super().__init__()
@@ -161,14 +158,8 @@ class MLPActor(Actor):
         self._init_weights()
 
     def _init_weights(self):
-        """Apply Xavier initialization to all layers."""
-
-        def init_layer(m):
-            if isinstance(m, nn.Linear):
-                nn.init.xavier_uniform_(m.weight)
-                nn.init.zeros_(m.bias)
-
-        self.apply(init_layer)
+        """Apply Xavier uniform initialisation to all Linear layers."""
+        self.apply(xavier_init_weights)
 
     def forward(self, obs):
         """Forward pass for action prediction."""
@@ -180,16 +171,16 @@ class MLPActor(Actor):
 
 
 class LSTMActor(Actor):
-    """
-    The LSTM recurrent neurnal network for the actor.
+    """The LSTM recurrent neural network for the actor.
 
     Based on "Multi-Period and Multi-Spatial Equilibrium Analysis in Imperfect Electricity Markets"
     by Ye at al. (2019)
 
-    Note: the original source code was not available, therefore this implementation was derived from the published paper.
-    Adjustments to resemble final layers from MLPActor:
-    - dense layer 2 was omitted
-    - single output layer with softsign activation function to output actions directly instead of two output layers for mean and stddev
+    Note:
+        The original source code was not available, therefore this implementation was derived from the published paper.
+        Adjustments to resemble final layers from MLPActor:
+        - dense layer 2 was omitted
+        - single output layer with softsign activation function to output actions directly instead of two output layers for mean and stddev
     """
 
     def __init__(
@@ -219,8 +210,10 @@ class LSTMActor(Actor):
         self.LSTM1 = nn.LSTMCell(num_timeseries_obs_dim, 8, dtype=float_type)
         self.LSTM2 = nn.LSTMCell(8, 16, dtype=float_type)
 
-        # input size defined by forecast horizon and concatenated with capacity and marginal cost values
-        self.FC1 = nn.Linear(self.timeseries_len * 16 + 2, 128, dtype=float_type)
+        # Concatenating all recurrent outputs with the agent-specific observations.
+        self.FC1 = nn.Linear(
+            self.timeseries_len * 16 + unique_obs_dim, 128, dtype=float_type
+        )
         self.FC2 = nn.Linear(128, act_dim, dtype=float_type)
 
     def forward(self, obs):
