@@ -126,6 +126,50 @@ class CriticTD3(Critic):
         return x
 
 
+class CriticDDPG(Critic):
+    """Initialize parameters and build model.
+
+    Args:
+        n_agents (int): Number of agents
+        obs_dim (int): Dimension of observation per agent
+        act_dim: Dimension of action per agent
+        float_type: Data type for parameters
+        unique_obs_dim: Dimension of agent-specific observations
+    """
+
+    def __init__(
+        self,
+        n_agents: int,
+        obs_dim: int,
+        act_dim: int,
+        float_type: th.dtype,
+        unique_obs_dim: int,
+    ):
+        super().__init__(
+            n_agents,
+            obs_dim,
+            act_dim,
+            float_type,
+            unique_obs_dim,
+        )
+
+        # Q-network
+        self.q_layers = self._build_q_network()
+
+        # Initialize weights properly
+        self._init_weights()
+
+    def forward(self, obs: th.Tensor, actions: th.Tensor) -> th.Tensor:
+        """Returns Q value."""
+        xu = th.cat([obs, actions], dim=1)  # Concatenate obs & actions
+
+        # Compute Q
+        for layer in self.q_layers:
+            xu = layer(xu)
+
+        return xu
+
+
 class Actor(nn.Module):
     """Parent class for actor networks."""
 

@@ -14,6 +14,7 @@ from assume.common import base
 from assume.common.base import (
     LEGACY_ALGORITHM_KEYS,
     LearningConfig,
+    MADDPGConfig,
     MATD3Config,
 )
 
@@ -46,6 +47,7 @@ def all_off_policy_values():
     ("algorithm", "config_class"),
     [
         ("matd3", MATD3Config),
+        ("maddpg", MADDPGConfig),
     ],
 )
 def test_accepts_nested_algorithm_config(algorithm, config_class):
@@ -71,6 +73,12 @@ def test_migrates_all_legacy_off_policy_fields(all_off_policy_values):
 
     assert isinstance(config.algorithm_config, MATD3Config)
     assert asdict(config.algorithm_config) == all_off_policy_values
+
+
+def test_migrates_legacy_fields_into_chosen_algorithm():
+    with pytest.warns(FutureWarning):
+        config = LearningConfig.from_dict({"algorithm": "maddpg", "gradient_steps": 7})
+    assert config.algorithm_config == MADDPGConfig(gradient_steps=7)
 
 
 def test_does_not_modify_input():
@@ -108,10 +116,22 @@ def test_rejects_unknown_keys(unknown_key):
         )
 
 
-@pytest.mark.parametrize("algorithm", ["matd3"])
+@pytest.mark.parametrize("algorithm", ["matd3", "maddpg"])
 def test_rejects_unknown_nested_keys(algorithm):
     with pytest.raises(ValueError, match="not used by"):
         LearningConfig(algorithm={"name": algorithm, "unknown_parameter": 123})
+
+
+@pytest.mark.parametrize(
+    ("algorithm", "key"),
+    [
+        ("maddpg", "policy_delay"),
+        ("maddpg", "target_noise_clip"),
+    ],
+)
+def test_rejects_settings_of_other_algorithms(algorithm, key):
+    with pytest.raises(ValueError, match=f"'{key}'.*not used by '{algorithm}'"):
+        LearningConfig(algorithm={"name": algorithm, key: 1})
 
 
 def test_rejects_unknown_algorithm():
@@ -125,7 +145,7 @@ def test_rejects_algorithm_block_without_name():
 
 
 def test_accepts_existing_nested_configs():
-    for algorithm_config in (MATD3Config(gradient_steps=7),):
+    for algorithm_config in (MATD3Config(gradient_steps=7), MADDPGConfig(tau=0.1)):
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             config = LearningConfig(algorithm=algorithm_config)
@@ -168,6 +188,14 @@ def test_moved_attributes_are_forwarded(key):
     assert key not in vars(config)
 
 
+def test_moved_attributes_of_other_algorithms_raise():
+    config = LearningConfig(algorithm="maddpg")
+    with pytest.raises(AttributeError, match="'maddpg' has no setting 'policy_delay'"):
+        config.policy_delay
+    with pytest.raises(AttributeError, match="'maddpg' has no setting 'policy_delay'"):
+        config.policy_delay = 1
+
+
 def test_legacy_warning_is_shown_once():
     with warnings.catch_warnings(record=True) as recorded:
         warnings.simplefilter("always")
@@ -199,7 +227,7 @@ def test_default_configs_are_independent():
     assert first.algorithm_config is not second.algorithm_config
 
 
-@pytest.mark.parametrize("algorithm", ["matd3"])
+@pytest.mark.parametrize("algorithm", ["matd3", "maddpg"])
 def test_complete_legacy_yaml_config(algorithm, all_off_policy_values):
     legacy_config = yaml.safe_load(
         """
@@ -223,7 +251,8 @@ gamma: 0.95
 actor_architecture: lstm
 """
     )
-    config_class = MATD3Config
+    # MADDPG has no TD3 settings
+    config_class = MATD3Config if algorithm == "matd3" else MADDPGConfig
     algorithm_values = {
         key: value
         for key, value in all_off_policy_values.items()

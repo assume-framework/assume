@@ -158,7 +158,7 @@ def test_learning_strategies_parametrized(
 
 
 @pytest.mark.require_learning
-@pytest.mark.parametrize("algorithm", ["matd3"])
+@pytest.mark.parametrize("algorithm", ["matd3", "maddpg"])
 @pytest.mark.parametrize("actor_architecture", ["mlp", "lstm"])
 def test_trained_actor_is_loaded_with_its_training_class(
     algorithm, actor_architecture, tmp_path

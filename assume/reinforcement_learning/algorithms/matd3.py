@@ -7,30 +7,21 @@ import logging
 import torch as th
 from torch.nn import functional as F
 
-from assume.common.base import LearningStrategy
-from assume.reinforcement_learning.algorithms.base_algorithm import ActorCriticAlgorithm
-from assume.reinforcement_learning.buffer import ReplayBuffer
-from assume.reinforcement_learning.learning_utils import (
-    NormalActionNoise,
-    linear_schedule_func,
-    polyak_update,
-    transform_buffer_data,
-)
-from assume.reinforcement_learning.neural_network_architecture import (
-    CriticTD3,
-    LSTMActor,
-    MLPActor,
-)
+from assume.reinforcement_learning.algorithms.maddpg import DDPG
+from assume.reinforcement_learning.learning_utils import polyak_update
+from assume.reinforcement_learning.neural_network_architecture import CriticTD3
 
 logger = logging.getLogger(__name__)
 
 
-class TD3(ActorCriticAlgorithm):
+class TD3(DDPG):
     """
     Twin Delayed Deep Deterministic Policy Gradients (TD3).
     Addressing Function Approximation Error in Actor-Critic Methods.
     TD3 is a direct successor of DDPG and improves it using three major tricks:
     clipped double Q-Learning, delayed policy update and target policy smoothing.
+    It therefore inherits DDPG's exploration and action selection and only
+    replaces the update step.
 
     Open AI Spinning guide: https://spinningup.openai.com/en/latest/algorithms/td3.html
     Original paper: https://arxiv.org/pdf/1802.09477.pdf
@@ -45,171 +36,12 @@ class TD3(ActorCriticAlgorithm):
         >>> td3.update_policy()
     """
 
-    # Deterministic actors
-    actor_architectures = {"mlp": MLPActor, "lstm": LSTMActor}
-
     def __init__(self, learning_role):
         """Initialize the TD3 algorithm."""
         super().__init__(learning_role)
 
-        # Gradient step counter
-        self.n_updates = 0
-
-        # Gradient clipping threshold
-        self.grad_clip_norm = 1.0
-
-        # Twin critic for clipped double Q-learning
+        # Twin critic for clipped double Q-learning, replacing DDPG's single critic
         self.critic_architecture_class = CriticTD3
-
-        # Episodes of random actions before learning starts
-        self.episodes_collecting_initial_experience = (
-            self.algorithm_config.episodes_collecting_initial_experience
-        )
-
-    def create_buffer(self, time_step) -> ReplayBuffer:
-        """Create the replay buffer this off-policy algorithm samples from.
-
-        Args:
-            time_step: Not used for this algorithm, but included for interface consistency.
-        """
-        return ReplayBuffer(
-            buffer_size=self.algorithm_config.replay_buffer_size,
-            obs_dim=self.obs_dim,
-            act_dim=self.act_dim,
-            n_rl_units=len(self.learning_role.rl_strats),
-            device=self.device,
-            float_type=self.float_type,
-        )
-
-    def store_experience(self, cache: dict, device) -> None:
-        """Append the cached data to the replay buffer in one go.
-
-        The replay buffer stores transitions batched over time, so the cache can
-        be transformed and added as a single block. Rewriting the dicts gives
-        ``obs.shape == (n_timesteps, n_rl_units, obs_dim)``, ordered by the
-        unit_id names.
-        """
-        unit_id_order = list(self.learning_role.rl_strats.keys())
-
-        self.buffer.add(
-            obs=transform_buffer_data(
-                cache["obs"], device, unit_id_order, self.float_type
-            ),
-            actions=transform_buffer_data(
-                cache["actions"], device, unit_id_order, self.float_type
-            ),
-            reward=transform_buffer_data(
-                cache["rewards"], device, unit_id_order, self.float_type
-            ),
-        )
-
-    def setup_action_noise_schedule(self) -> None:
-        """Set up the decay schedule of the exploration noise.
-
-        The noise decay factor is applied to the action noise of every
-        strategy at each policy update.
-        """
-        off_policy_config = self.algorithm_config
-
-        if off_policy_config.action_noise_schedule == "linear":
-            self.calc_noise_from_progress = linear_schedule_func(
-                off_policy_config.noise_dt
-            )
-        else:
-            self.calc_noise_from_progress = lambda x: off_policy_config.noise_dt
-
-    def setup_strategy_noise(self, strategy: "LearningStrategy") -> None:
-        """Give the strategy its own action noise process for exploration.
-
-        TD3 acts deterministically, so exploration is driven by
-        the noise added to the actor output, preceded by an initial phase of purely
-        random actions.
-        """
-        off_policy_config = self.algorithm_config
-
-        strategy.collect_initial_experience_mode = True
-        strategy.exploration_noise_std = off_policy_config.exploration_noise_std
-        strategy.action_noise = NormalActionNoise(
-            mu=0.0,
-            sigma=off_policy_config.noise_sigma,
-            action_dimension=strategy.act_dim,
-            scale=off_policy_config.noise_scale,
-            dt=off_policy_config.noise_dt,
-        )
-
-    def on_episode_start(self) -> None:
-        """Set the exploration of the strategies for the episode that starts.
-
-        The strategies are created anew in every episode, with the initial noise and
-        in initial exploration mode (see ``setup_strategy_noise``). This applies the
-        noise decay of the episode start, instead of waiting for the first policy
-        update, and ends the initial exploration once its episodes are done.
-        """
-        self.update_noise_decay(
-            self.get_progress_remaining(timestamp=self.learning_role.start)
-        )
-
-        if (
-            self.learning_role.episodes_done
-            >= self.episodes_collecting_initial_experience
-        ):
-            self.learning_role.turn_off_initial_exploration()
-        # In continue_learning mode, end it only for strategies with a loaded actor
-        elif self.learning_config.continue_learning:
-            self.learning_role.turn_off_initial_exploration(loaded_only=True)
-
-    def update_noise_decay(self, progress_remaining: float) -> None:
-        """Apply the noise decay of the given training progress to all strategies.
-
-        Args:
-            progress_remaining: The remaining training progress, between 0 and 1.
-        """
-        noise_decay = self.calc_noise_from_progress(progress_remaining)
-        for strategy in self.learning_role.rl_strats.values():
-            strategy.action_noise.update_noise_decay(noise_decay)
-
-    def get_action(
-        self, strategy: "LearningStrategy", obs: th.Tensor
-    ) -> tuple[th.Tensor, th.Tensor, None]:
-        """Sample an action using the off-policy strategy.
-
-        During learning mode the agent either performs pure-noise initial
-        exploration (first N episodes) or uses its deterministic actor plus
-        Gaussian action noise.  During evaluation mode the actor is used
-        without any noise.
-
-        TD3 has no extra per-action data to cache, so `extra_data` is
-        always None.
-        """
-        if strategy.learning_mode and not strategy.evaluation_mode:
-            if strategy.collect_initial_experience_mode:
-                # Pure Gaussian noise for initial random exploration
-                noise = th.normal(
-                    mean=0.0,
-                    std=strategy.exploration_noise_std,
-                    size=(strategy.act_dim,),
-                    dtype=strategy.float_type,
-                    device=strategy.device,
-                )
-                return noise, noise, None
-
-            action = strategy.actor(obs).detach()
-            noise = strategy.action_noise.noise(
-                device=strategy.device, dtype=strategy.float_type
-            )
-            action = th.clamp(
-                action + noise,
-                strategy.actor.min_output,
-                strategy.actor.max_output,
-            )
-            return action, noise, None
-
-        # Evaluation
-        action = strategy.actor(obs).detach()
-        noise = th.zeros(
-            strategy.act_dim, dtype=strategy.float_type, device=strategy.device
-        )
-        return action, noise, None
 
     def update_policy(self):
         """Update the policy using the Twin Delayed Deep Deterministic Policy Gradients (TD3).

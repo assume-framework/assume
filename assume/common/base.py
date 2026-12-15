@@ -1207,7 +1207,9 @@ class MATD3Config(MADDPGConfig):
 
 
 # Settings class of each available learning algorithm
-ALGORITHM_CONFIGS = {config_class.name: config_class for config_class in (MATD3Config,)}
+ALGORITHM_CONFIGS = {
+    config_class.name: config_class for config_class in (MATD3Config, MADDPGConfig)
+}
 
 # Top-level learning_config fields up to version 0.7.1 that are now algorithm settings
 LEGACY_ALGORITHM_KEYS = tuple(f.name for f in fields(MATD3Config))
@@ -1267,8 +1269,8 @@ class LearningConfig:
             training is terminated early. Default is 0.05. Only available if early_stopping_steps is set.
 
         algorithm (str | dict | AlgorithmConfig): The learning algorithm and its settings. Either the name of the
-            algorithm ("matd3") to use its default settings, or a dict with the "name" and the
-            settings that differ from the defaults (see MATD3Config). Settings
+            algorithm ("matd3" or "maddpg") to use its default settings, or a dict with the "name" and the
+            settings that differ from the defaults (see MATD3Config and MADDPGConfig). Settings
             that the chosen algorithm does not use are rejected. After initialization, this holds the name and
             algorithm_config holds the settings. Default is "matd3".
         gamma (float): The discount factor for future rewards, ranging from 0 to 1. Higher values give more

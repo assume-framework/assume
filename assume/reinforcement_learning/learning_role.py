@@ -20,6 +20,7 @@ from assume.common.utils import (
     datetime2timestamp,
 )
 from assume.reinforcement_learning.algorithms.base_algorithm import RLAlgorithm
+from assume.reinforcement_learning.algorithms.maddpg import DDPG
 from assume.reinforcement_learning.algorithms.matd3 import TD3
 from assume.reinforcement_learning.learning_utils import (
     linear_schedule_func,
@@ -32,6 +33,7 @@ logger = logging.getLogger(__name__)
 # Learning algorithms that can be selected via ``LearningConfig.algorithm``
 rl_algorithms: dict[str, type[RLAlgorithm]] = {
     "matd3": TD3,
+    "maddpg": DDPG,
 }
 
 
