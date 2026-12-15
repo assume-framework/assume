@@ -56,6 +56,9 @@ class PPO(ActorCriticAlgorithm):
         "policy_versions",
     )
 
+    # Stochastic actors with a Gaussian policy head
+    actor_architectures = {"mlp": ActorPPO, "lstm": LSTMActorPPO}
+
     def __init__(self, learning_role):
         """Initialize PPO algorithm with the hyperparameters of the learning config.
 
@@ -64,8 +67,7 @@ class PPO(ActorCriticAlgorithm):
         """
         super().__init__(learning_role)
 
-        # Set PPO-specific architecture classes
-        self.actor_architecture_class = ActorPPO
+        # Centralized value function, see create_critics
         self.critic_architecture_class = CriticPPO
 
         config = self.learning_config
@@ -293,34 +295,25 @@ class PPO(ActorCriticAlgorithm):
     def create_actors(self) -> None:
         """Create stochastic actor networks for all agents.
 
-        Initializes the ActorPPO or LSTMActorPPO network based on the configuration,
-        as well as its optimizer for each agent strategy.
+        Initializes the actor selected by ``actor_architecture`` (see
+        ``actor_architectures``), as well as its optimizer for each agent strategy.
 
         Example:
             >>> ppo.create_actors()
             >>> # Creates actor network and optimizer for each strategy
         """
-        actor_architecture = self.learning_config.actor_architecture
         log_std_init = np.log(self.algorithm_config.action_std_init)
 
         for strategy in self.learning_role.rl_strats.values():
-            # Create PPO Actor
-            if actor_architecture == "lstm":
-                strategy.actor = LSTMActorPPO(
-                    obs_dim=self.obs_dim,
-                    act_dim=self.act_dim,
-                    float_type=self.float_type,
-                    unique_obs_dim=self.unique_obs_dim,
-                    num_timeseries_obs_dim=strategy.num_timeseries_obs_dim,
-                    log_std_init=log_std_init,
-                ).to(self.device)
-            else:
-                strategy.actor = ActorPPO(
-                    obs_dim=self.obs_dim,
-                    act_dim=self.act_dim,
-                    float_type=self.float_type,
-                    log_std_init=log_std_init,
-                ).to(self.device)
+            # unique_obs_dim and num_timeseries_obs_dim are only used by the LSTM actor
+            strategy.actor = self.actor_architecture_class(
+                obs_dim=self.obs_dim,
+                act_dim=self.act_dim,
+                float_type=self.float_type,
+                unique_obs_dim=self.unique_obs_dim,
+                num_timeseries_obs_dim=strategy.num_timeseries_obs_dim,
+                log_std_init=log_std_init,
+            ).to(self.device)
 
             # Create Optimizer
             strategy.actor.optimizer = AdamW(
@@ -344,7 +337,7 @@ class PPO(ActorCriticAlgorithm):
 
         for strategy in self.learning_role.rl_strats.values():
             # Create value network
-            strategy.critics = CriticPPO(
+            strategy.critics = self.critic_architecture_class(
                 n_agents=n_agents,
                 obs_dim=self.obs_dim,
                 unique_obs_dim=self.unique_obs_dim,

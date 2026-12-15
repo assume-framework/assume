@@ -11,15 +11,19 @@ import numpy as np
 import pytest
 
 try:
-    from assume.common.base import LearningConfig
+    from assume.common.base import ALGORITHM_CONFIGS, LearningConfig
     from assume.common.utils import datetime2timestamp
+    from assume.reinforcement_learning.algorithms.matd3 import TD3
     from assume.reinforcement_learning.learning_role import (
         Learning,
         LearningStrategy,
+        get_algorithm_class,
+        rl_algorithms,
     )
     from assume.reinforcement_learning.neural_network_architecture import (
         Actor,
         CriticTD3,
+        MLPActor,
     )
 except ImportError:
     pass
@@ -73,6 +77,59 @@ def test_learning_init():
 
     assert ac["target_critics"]["test_id"] == learn.rl_strats["test_id"].target_critics
     assert ac["critics"]["test_id"] == learn.rl_strats["test_id"].critics
+
+
+@pytest.mark.require_learning
+@pytest.mark.parametrize(
+    ("algorithm", "expected_class"),
+    [("matd3", "TD3"), ("maddpg", "DDPG"), ("mappo", "PPO")],
+)
+def test_learning_role_creates_configured_algorithm(algorithm, expected_class):
+    learn = Learning(
+        LearningConfig(algorithm=algorithm, learning_mode=True, training_episodes=3),
+        start=start,
+        end=end,
+    )
+
+    assert type(learn.rl_algorithm).__name__ == expected_class
+
+
+@pytest.mark.require_learning
+def test_every_algorithm_config_has_an_algorithm_class():
+    """LearningConfig accepts the names of ALGORITHM_CONFIGS, the learning role
+    creates the algorithm from rl_algorithms, so both need the same names."""
+    assert list(rl_algorithms) == list(ALGORITHM_CONFIGS)
+
+
+@pytest.mark.require_learning
+def test_unknown_algorithm_lists_supported_algorithms():
+    with pytest.raises(ValueError, match=r"'mapo' unknown.*'matd3', 'maddpg', 'mappo'"):
+        get_algorithm_class("mapo")
+
+
+@pytest.mark.require_learning
+def test_actor_architecture_must_be_declared_by_the_algorithm():
+    """An actor architecture that only another algorithm declares is rejected when
+    the learning role is created, listing what the chosen algorithm supports."""
+
+    class FancyTD3(TD3):
+        actor_architectures = {**TD3.actor_architectures, "fancy": MLPActor}
+
+    assert FancyTD3.get_actor_class("fancy") is MLPActor
+
+    with pytest.raises(
+        ValueError, match=r"'fancy' is not available for PPO.*\['mlp', 'lstm'\]"
+    ):
+        Learning(
+            LearningConfig(
+                algorithm="mappo",
+                actor_architecture="fancy",
+                learning_mode=True,
+                training_episodes=3,
+            ),
+            start=start,
+            end=end,
+        )
 
 
 @pytest.fixture

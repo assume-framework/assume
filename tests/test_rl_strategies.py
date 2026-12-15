@@ -155,3 +155,44 @@ def test_learning_strategies_parametrized(
     assert reward == 0.1
     assert profit == 10000.0
     assert regret == 0.0
+
+
+@pytest.mark.require_learning
+@pytest.mark.parametrize("algorithm", ["matd3", "maddpg", "mappo"])
+@pytest.mark.parametrize("actor_architecture", ["mlp", "lstm"])
+def test_trained_actor_is_loaded_with_its_training_class(
+    algorithm, actor_architecture, tmp_path
+):
+    """Outside of training there is no algorithm instance, so the strategy picks the
+    actor class itself. It must be the class the actor was trained with."""
+    import torch as th
+
+    def new_strategy(learning_config):
+        role = Learning(learning_config, start, end)
+        strategy = EnergyLearningStrategy(
+            unit_id="test_pp", learning_config=learning_config, learning_role=role
+        )
+        return role, strategy
+
+    training_role, trained = new_strategy(
+        LearningConfig(
+            algorithm=algorithm,
+            actor_architecture=actor_architecture,
+            learning_mode=True,
+            training_episodes=3,
+        )
+    )
+    training_role.initialize_policy()
+    training_role.rl_algorithm.save_actor_params(directory=f"{tmp_path}/actors")
+
+    _, loaded = new_strategy(
+        LearningConfig(
+            algorithm=algorithm,
+            actor_architecture=actor_architecture,
+            trained_policies_load_path=str(tmp_path),
+        )
+    )
+
+    assert type(loaded.actor) is type(trained.actor)
+    for name, weights in trained.actor.state_dict().items():
+        assert th.equal(loaded.actor.state_dict()[name], weights), name

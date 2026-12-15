@@ -20,11 +20,7 @@ from assume.common.base import (
 from assume.common.fast_pandas import FastSeries
 from assume.common.market_objects import MarketConfig, Orderbook, Product
 from assume.common.utils import min_max_scale
-from assume.reinforcement_learning.algorithms import actor_architecture_aliases
-from assume.reinforcement_learning.neural_network_architecture import (
-    ActorPPO,
-    LSTMActorPPO,
-)
+from assume.reinforcement_learning.learning_role import get_algorithm_class
 
 logger = logging.getLogger(__name__)
 
@@ -54,30 +50,12 @@ class TorchLearningStrategy(LearningStrategy):
 
         self.actor_architecture = self.learning_config.actor_architecture
 
-        # PPO actors have stochastic output heads and therefore must be
-        # reconstructed with their algorithm-specific architecture when a
-        # trained policy is loaded for inference.
-        if self.algorithm == "mappo":
-            ppo_actor_architecture_aliases = {
-                "mlp": ActorPPO,
-                "lstm": LSTMActorPPO,
-            }
-            if self.actor_architecture not in ppo_actor_architecture_aliases:
-                raise ValueError(
-                    f"Policy '{self.actor_architecture}' unknown for MAPPO. "
-                    f"Supported architectures are {list(ppo_actor_architecture_aliases.keys())}"
-                )
-            self.actor_architecture_class = ppo_actor_architecture_aliases[
-                self.actor_architecture
-            ]
-        elif self.actor_architecture in actor_architecture_aliases.keys():
-            self.actor_architecture_class = actor_architecture_aliases[
-                self.actor_architecture
-            ]
-        else:
-            raise ValueError(
-                f"Policy '{self.actor_architecture}' unknown. Supported architectures are {list(actor_architecture_aliases.keys())}"
-            )
+        # Each algorithm declares the actor networks it supports. They are looked up
+        # on the algorithm class, as no algorithm instance exists when a trained
+        # actor is loaded outside of training (see load_actor_params).
+        self.actor_architecture_class = get_algorithm_class(
+            self.algorithm
+        ).get_actor_class(self.actor_architecture)
 
         # sets the device of the actor network
         self.device = self.learning_role.device

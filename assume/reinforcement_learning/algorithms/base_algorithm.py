@@ -9,11 +9,11 @@ from pathlib import Path
 
 import pandas as pd
 import torch as th
+from torch import nn
 from torch.optim import AdamW
 
 from assume.common.base import LearningStrategy
 from assume.common.utils import timestamp2datetime
-from assume.reinforcement_learning.algorithms import actor_architecture_aliases
 from assume.reinforcement_learning.learning_utils import (
     transfer_weights,
 )
@@ -37,7 +37,8 @@ class RLAlgorithm:
         learning_config: Configuration parameters from the learning role.
         device: The computation device (CPU/GPU) for tensors.
         float_type: The floating point precision type for computations.
-        actor_architecture_class: The actor network architecture class.
+        actor_architecture_class: The actor network class selected by
+            ``learning_config.actor_architecture`` (see ``get_actor_class``).
 
     Example:
         >>> class CustomAlgorithm(RLAlgorithm):
@@ -61,6 +62,33 @@ class RLAlgorithm:
         "profit",
     )
 
+    # Actor networks this algorithm can train, by their name in ``actor_architecture``.
+    # Declared per algorithm, as e.g. PPO needs stochastic actors and TD3 deterministic ones.
+    actor_architectures: dict[str, type[nn.Module]] = {}
+
+    @classmethod
+    def get_actor_class(cls, actor_architecture: str) -> type[nn.Module]:
+        """Return the actor network class for the given architecture name.
+
+        A class method, so the actor class is also available without an algorithm
+        instance, e.g. when a strategy loads a trained actor outside of training.
+
+        Args:
+            actor_architecture: The architecture name, e.g. "mlp" or "lstm".
+
+        Returns:
+            The actor network class.
+
+        Raises:
+            ValueError: If this algorithm does not support the architecture.
+        """
+        if actor_architecture not in cls.actor_architectures:
+            raise ValueError(
+                f"Actor architecture '{actor_architecture}' is not available for {cls.__name__}. "
+                f"Supported architectures are {list(cls.actor_architectures)}"
+            )
+        return cls.actor_architectures[actor_architecture]
+
     def __init__(self, learning_role):
         """Initialize the RL algorithm.
 
@@ -74,14 +102,9 @@ class RLAlgorithm:
         self.learning_config = learning_role.learning_config
         self.algorithm_config = self.learning_config.algorithm_config
 
-        if self.learning_config.actor_architecture in actor_architecture_aliases.keys():
-            self.actor_architecture_class = actor_architecture_aliases[
-                self.learning_config.actor_architecture
-            ]
-        else:
-            raise ValueError(
-                f"Policy '{self.learning_config.actor_architecture}' unknown. Supported architectures are {list(actor_architecture_aliases.keys())}"
-            )
+        self.actor_architecture_class = self.get_actor_class(
+            self.learning_config.actor_architecture
+        )
 
         self.device = self.learning_role.device
         self.float_type = self.learning_role.float_type

@@ -39,6 +39,26 @@ rl_algorithms: dict[str, type[RLAlgorithm]] = {
 }
 
 
+def get_algorithm_class(algorithm: str) -> type[RLAlgorithm]:
+    """Return the learning algorithm class registered under the given name.
+
+    Args:
+        algorithm: The name of the algorithm, a key of ``rl_algorithms``.
+
+    Returns:
+        The algorithm class.
+
+    Raises:
+        ValueError: If no algorithm is registered under this name.
+    """
+    if algorithm not in rl_algorithms:
+        raise ValueError(
+            f"Learning algorithm '{algorithm}' unknown. "
+            f"Supported algorithms are {list(rl_algorithms)}"
+        )
+    return rl_algorithms[algorithm]
+
+
 class Learning(Role):
     """Manages the learning process of reinforcement learning agents.
 
@@ -503,14 +523,10 @@ class Learning(Role):
             algorithm: The name of the algorithm, a key of ``rl_algorithms``.
 
         Raises:
-            ValueError: If no algorithm is registered under this name.
+            ValueError: If no algorithm is registered under this name, or if it
+                does not support the configured actor architecture.
         """
-        if algorithm not in rl_algorithms:
-            raise ValueError(
-                f"Learning algorithm '{algorithm}' unknown. "
-                f"Supported algorithms are {list(rl_algorithms)}"
-            )
-        self.rl_algorithm = rl_algorithms[algorithm](learning_role=self)
+        self.rl_algorithm = get_algorithm_class(algorithm)(learning_role=self)
 
     def initialize_policy(self, actors_and_critics: dict = None) -> None:
         """

@@ -16,7 +16,11 @@ from assume.reinforcement_learning.learning_utils import (
     polyak_update,
     transform_buffer_data,
 )
-from assume.reinforcement_learning.neural_network_architecture import CriticDDPG
+from assume.reinforcement_learning.neural_network_architecture import (
+    CriticDDPG,
+    LSTMActor,
+    MLPActor,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +46,9 @@ class DDPG(ActorCriticAlgorithm):
         >>> ddpg = DDPG(learning_role)
         >>> ddpg.update_policy()  # Performs one training iteration
     """
+
+    # Deterministic actors, inherited by TD3
+    actor_architectures = {"mlp": MLPActor, "lstm": LSTMActor}
 
     def __init__(self, learning_role) -> None:
         """Initialize the DDPG algorithm.
