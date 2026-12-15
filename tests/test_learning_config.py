@@ -99,7 +99,7 @@ def test_migrates_legacy_fields_into_chosen_algorithm():
 def test_rejects_legacy_fields_not_used_by_algorithm():
     with pytest.warns(FutureWarning):
         with pytest.raises(ValueError, match="not used by 'mappo'"):
-            LearningConfig(algorithm="mappo", gradient_steps=7)
+            LearningConfig.from_dict({"algorithm": "mappo", "gradient_steps": 7})
 
 
 def test_does_not_modify_input():
