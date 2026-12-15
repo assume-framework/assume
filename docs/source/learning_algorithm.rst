@@ -33,14 +33,13 @@ Settings that only some algorithms use are set under ``algorithm``, together wit
 
    learning_config:
      train_freq: 24h
-     gamma: 0.99
+     batch_size: 256
      algorithm:
        name: matd3
-       batch_size: 256
        gradient_steps: 24
 
 ``algorithm: matd3`` uses the default settings of MATD3. A setting that the chosen algorithm does not use raises an error,
-so to compare algorithms, use one study case per algorithm. Configs of version 0.7.1, with the algorithm settings
+so to compare algorithms, use one study case per algorithm. Configs up to version 0.7.1, with the algorithm settings
 directly under ``learning_config``, still run but raise a ``FutureWarning`` that shows the ``algorithm`` block to use instead.
 Code that reads or sets these settings on ``learning_config`` is forwarded to ``learning_config.algorithm_config``, also with a ``FutureWarning``.
 
@@ -60,6 +59,7 @@ Code that reads or sets these settings on ``learning_config`` is forwarded to ``
   training_episodes                 The number of training episodes, where one episode is the entire simulation horizon specified in the general config. Default is 100.
   validation_episodes_interval      The interval (in episodes) at which validation episodes are run to evaluate the current policy's performance without training updates. Default is 5.
   train_freq                        Defines the frequency in time steps at which the actor and critic networks are updated. For MAPPO, this is also the length of the rollout. Accepts time strings like "24h" or "1d". Default is "24h".
+  batch_size                        The batch size of experiences sampled from the replay buffer for each training update (MATD3, MADDPG), or the size of the minibatches the rollout is split into (MAPPO). Default is 128.
   learning_rate                     The learning rate for the optimizer. Note: Start around 1e-3. Decrease (e.g. 3e-4, 1e-4) if training oscillates or diverges. Default is 0.001.
   learning_rate_schedule            Which learning rate decay schedule to use. Currently only "linear" decay is available. Default is None (constant learning rate).
   early_stopping_steps              The number of validation steps over which the moving average reward is checked for early stopping. If None, early stopping is disabled.
@@ -74,7 +74,6 @@ Code that reads or sets these settings on ``learning_config`` is forwarded to ``
  ========================================= ==========================================================================================================
   algorithm setting                        description
  ========================================= ==========================================================================================================
-  batch_size                               The number of transitions sampled from the replay buffer per gradient step. Default is 128.
   exploration_noise_std                    The standard deviation of the Gaussian noise used as the action during the first episodes_collecting_initial_experience episodes, before the actor is used. Afterwards the exploration noise is noise_sigma, noise_scale and noise_dt. Default is 0.2.
   episodes_collecting_initial_experience   The number of episodes at the start during which random actions are chosen instead of using the actor network. Helps populate the replay buffer with diverse experiences. Note: Increase (5–20) for larger environments. Default is 5.
   gradient_steps                           The number of gradient descent steps performed during each training update. Note: For environments with many agents, use fewer gradient steps as other agents' policies are updated simultaneously. Default is 100.
@@ -94,7 +93,6 @@ Code that reads or sets these settings on ``learning_config`` is forwarded to ``
  ====================== ==========================================================================================================
   algorithm setting      description
  ====================== ==========================================================================================================
-  batch_size             The minibatch size used to split the rollout. Default is 128.
   clip_ratio             The clipping ratio for the PPO surrogate objective. Controls how far the new policy can deviate from the old one in a single update. Default is 0.1.
   clip_range_vf          The clipping range of the value function update. Default is None (no clipping).
   entropy_coef           Coefficient for the entropy bonus term in the loss. Higher values encourage more exploration. Default is 0.01.

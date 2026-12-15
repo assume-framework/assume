@@ -49,10 +49,10 @@ def base_learning_config() -> dict:
             early_stopping_steps=10,
             early_stopping_threshold=0.05,
             learning_rate=1e-4,
+            batch_size=100,
             gamma=0.99,
             algorithm={
                 "name": "maddpg",
-                "batch_size": 100,
                 "episodes_collecting_initial_experience": 0,
                 "gradient_steps": 1,
                 "tau": 0.005,

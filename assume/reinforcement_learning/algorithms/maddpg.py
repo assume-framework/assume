@@ -232,7 +232,7 @@ class DDPG(ActorCriticAlgorithm):
             self.n_updates += 1
 
             # Sample transition batch from replay buffer
-            transitions = self.buffer.sample(self.algorithm_config.batch_size)
+            transitions = self.buffer.sample(self.learning_config.batch_size)
 
             states, actions, next_states, rewards = (
                 transitions.observations,
@@ -255,16 +255,16 @@ class DDPG(ActorCriticAlgorithm):
                 next_actions = next_actions.transpose(0, 1).contiguous()
                 next_actions = next_actions.view(-1, n_rl_agents * self.act_dim)
 
-            all_actions = actions.view(self.algorithm_config.batch_size, -1)
+            all_actions = actions.view(self.learning_config.batch_size, -1)
 
             # Extract unique observations for centralized critic construction
             unique_obs_from_others = states[
                 :, :, self.obs_dim - self.unique_obs_dim :
-            ].reshape(self.algorithm_config.batch_size, n_rl_agents, -1)
+            ].reshape(self.learning_config.batch_size, n_rl_agents, -1)
 
             next_unique_obs_from_others = next_states[
                 :, :, self.obs_dim - self.unique_obs_dim :
-            ].reshape(self.algorithm_config.batch_size, n_rl_agents, -1)
+            ].reshape(self.learning_config.batch_size, n_rl_agents, -1)
 
             # ------------------------------------------------------------
             # CRITIC UPDATE PHASE
@@ -293,18 +293,18 @@ class DDPG(ActorCriticAlgorithm):
 
                 all_states = th.cat(
                     (
-                        states[:, i, :].reshape(self.algorithm_config.batch_size, -1),
-                        other_unique_obs.reshape(self.algorithm_config.batch_size, -1),
+                        states[:, i, :].reshape(self.learning_config.batch_size, -1),
+                        other_unique_obs.reshape(self.learning_config.batch_size, -1),
                     ),
                     dim=1,
                 )
                 all_next_states = th.cat(
                     (
                         next_states[:, i, :].reshape(
-                            self.algorithm_config.batch_size, -1
+                            self.learning_config.batch_size, -1
                         ),
                         other_next_unique_obs.reshape(
-                            self.algorithm_config.batch_size, -1
+                            self.learning_config.batch_size, -1
                         ),
                     ),
                     dim=1,
@@ -369,8 +369,8 @@ class DDPG(ActorCriticAlgorithm):
                 )
                 all_states_i = th.cat(
                     (
-                        state_i.reshape(self.algorithm_config.batch_size, -1),
-                        other_unique_obs.reshape(self.algorithm_config.batch_size, -1),
+                        state_i.reshape(self.learning_config.batch_size, -1),
+                        other_unique_obs.reshape(self.learning_config.batch_size, -1),
                     ),
                     dim=1,
                 )
@@ -378,7 +378,7 @@ class DDPG(ActorCriticAlgorithm):
                 all_actions_clone = actions.clone().detach()
                 all_actions_clone[:, i, :] = action_i
                 all_actions_clone = all_actions_clone.view(
-                    self.algorithm_config.batch_size, -1
+                    self.learning_config.batch_size, -1
                 )
 
                 # Actor loss: maximize Q-value
