@@ -2,20 +2,28 @@
 #
 # SPDX-License-Identifier: MIT
 
+import asyncio
 from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 
 try:
-    from assume.common.base import LearningConfig
+    from assume.common.base import ALGORITHM_CONFIGS, LearningConfig
+    from assume.common.utils import datetime2timestamp
+    from assume.reinforcement_learning.algorithms.matd3 import TD3
     from assume.reinforcement_learning.learning_role import (
         Learning,
         LearningStrategy,
+        get_algorithm_class,
+        rl_algorithms,
     )
     from assume.reinforcement_learning.neural_network_architecture import (
         Actor,
         CriticTD3,
+        MLPActor,
     )
 except ImportError:
     pass
@@ -47,6 +55,8 @@ def test_learning_init():
     # test init
     learn = Learning(config["learning_config"], start=start, end=end)
     assert len(learn.rl_strats) == 0
+    assert not hasattr(learn, "critics")
+    assert not hasattr(learn, "target_critics")
 
     # we need to add learning strategies first
     learn.rl_strats["test_id"] = LearningStrategy(**config, learning_role=learn)
@@ -67,6 +77,59 @@ def test_learning_init():
 
     assert ac["target_critics"]["test_id"] == learn.rl_strats["test_id"].target_critics
     assert ac["critics"]["test_id"] == learn.rl_strats["test_id"].critics
+
+
+@pytest.mark.require_learning
+@pytest.mark.parametrize(
+    ("algorithm", "expected_class"),
+    [("matd3", "TD3")],
+)
+def test_learning_role_creates_configured_algorithm(algorithm, expected_class):
+    learn = Learning(
+        LearningConfig(algorithm=algorithm, learning_mode=True, training_episodes=3),
+        start=start,
+        end=end,
+    )
+
+    assert type(learn.rl_algorithm).__name__ == expected_class
+
+
+@pytest.mark.require_learning
+def test_every_algorithm_config_has_an_algorithm_class():
+    """LearningConfig accepts the names of ALGORITHM_CONFIGS, the learning role
+    creates the algorithm from rl_algorithms, so both need the same names."""
+    assert list(rl_algorithms) == list(ALGORITHM_CONFIGS)
+
+
+@pytest.mark.require_learning
+def test_unknown_algorithm_lists_supported_algorithms():
+    with pytest.raises(ValueError, match=r"'mapo' unknown.*'matd3'"):
+        get_algorithm_class("mapo")
+
+
+@pytest.mark.require_learning
+def test_actor_architecture_must_be_declared_by_the_algorithm():
+    """An actor architecture that only another algorithm declares is rejected when
+    the learning role is created, listing what the chosen algorithm supports."""
+
+    class FancyTD3(TD3):
+        actor_architectures = {**TD3.actor_architectures, "fancy": MLPActor}
+
+    assert FancyTD3.get_actor_class("fancy") is MLPActor
+
+    with pytest.raises(
+        ValueError, match=r"'fancy' is not available for TD3.*\['mlp', 'lstm'\]"
+    ):
+        Learning(
+            LearningConfig(
+                algorithm="matd3",
+                actor_architecture="fancy",
+                learning_mode=True,
+                training_episodes=3,
+            ),
+            start=start,
+            end=end,
+        )
 
 
 @pytest.fixture
@@ -107,6 +170,181 @@ async def learning_role():
 
 
 @pytest.mark.require_learning
+def test_add_actions_accepts_zero_unit_id(learning_role):
+    learning_role, th = learning_role
+    action = th.tensor([0.1])
+    noise = th.tensor([0.0])
+
+    learning_role.add_actions_to_cache(0, start, action, noise)
+
+    assert learning_role.cache["actions"][start][0] == [action]
+    assert learning_role.cache["noises"][start][0] == [noise]
+
+    learning_role.add_actions_to_cache(None, start, action, noise)
+    learning_role.add_actions_to_cache("", start, action, noise)
+
+    assert None not in learning_role.cache["actions"][start]
+    assert "" not in learning_role.cache["actions"][start]
+
+
+@pytest.mark.require_learning
+def test_progress_uses_algorithm_initial_experience(learning_role):
+    learning_role, _ = learning_role
+    learning_role.initialize_policy()
+    learning_role.rl_algorithm.episodes_collecting_initial_experience = 0
+    learning_role.episodes_done = 0
+    learning_role._context = SimpleNamespace(
+        current_timestamp=learning_role.start
+        + (learning_role.end - learning_role.start) / 2
+    )
+
+    progress = learning_role.rl_algorithm.get_progress_remaining()
+
+    assert progress < 1
+
+
+@pytest.mark.require_learning
+def test_off_policy_buffer_is_retained_between_episodes(learning_role):
+    learning_role, _ = learning_role
+    buffer = MagicMock()
+    learning_role.rl_algorithm.buffer = buffer
+    learning_role.rl_algorithm.extract_policy = MagicMock(return_value={})
+
+    inter_episodic_data = learning_role.get_inter_episodic_data()
+
+    assert inter_episodic_data["buffer"] is buffer
+    buffer.reset.assert_not_called()
+
+
+def _new_training_episode_role():
+    """Create a fresh learning role, as ``setup_world`` does for every training episode."""
+    config = {
+        "foresight": 1,
+        "act_dim": 2,
+        "unique_obs_dim": 0,
+        "learning_config": LearningConfig(
+            train_freq="1h",
+            algorithm={
+                "name": "matd3",
+                "episodes_collecting_initial_experience": 1,
+                "replay_buffer_size": 10,
+            },
+            actor_architecture="mlp",
+            learning_mode=True,
+            evaluation_mode=False,
+            training_episodes=3,
+            continue_learning=False,
+            trained_policies_save_path=None,
+        ),
+    }
+    role = Learning(config["learning_config"], start=start, end=end)
+    # register like a unit strategy does, so the algorithm sets up its noise
+    strategy = LearningStrategy(**config, learning_role=role)
+    strategy.unit_id = "unit_1"
+    role.register_strategy(strategy)
+    return role
+
+
+def _random_transitions(algorithm, n_steps, rng):
+    n_units = len(algorithm.learning_role.rl_strats)
+    return (
+        rng.random((n_steps, n_units, algorithm.obs_dim)),
+        rng.random((n_steps, n_units, algorithm.act_dim)),
+        rng.random((n_steps, n_units, 1)),
+    )
+
+
+@pytest.mark.require_learning
+def test_last_update_timestamp_is_last_scheduled_update():
+    """If train_freq does not divide the episode, its last update lies before the end."""
+    role = Learning(
+        LearningConfig(
+            train_freq="20h",
+            algorithm="matd3",
+            learning_mode=True,
+            training_episodes=3,
+        ),
+        start=datetime(2019, 1, 1),
+        end=datetime(2019, 1, 5, 5),
+    )
+    role._context = MagicMock()
+
+    role.on_ready()
+
+    assert role.last_update_timestamp == datetime2timestamp(datetime(2019, 1, 5, 4))
+
+
+@pytest.mark.require_learning
+@pytest.mark.parametrize(
+    ("hours_before_last_update", "evaluation_mode", "expected_calls"),
+    [(1, False, 0), (0, False, 1), (0, True, 0)],
+)
+def test_episode_end_runs_in_last_scheduled_update(
+    hours_before_last_update, evaluation_mode, expected_calls
+):
+    """on_episode_end runs once, in the last scheduled update of a training episode."""
+    role = _new_training_episode_role()
+    role.learning_config.evaluation_mode = evaluation_mode
+    role.rl_algorithm.on_episode_end = MagicMock()
+    role.last_update_timestamp = role.end
+    role._context = SimpleNamespace(
+        current_timestamp=role.end - hours_before_last_update * 3600
+    )
+
+    asyncio.run(role.store_to_buffer_and_update())
+
+    assert role.rl_algorithm.on_episode_end.call_count == expected_calls
+
+
+@pytest.mark.require_learning
+def test_off_policy_replay_buffer_is_carried_into_next_episode():
+    """Follow ``run_learning``: the replay buffer is created once and every new
+    episode, with its new learning role and algorithm, keeps filling it."""
+    rng = np.random.default_rng(0)
+
+    # episode 1: run_learning creates the buffer once, before the first episode
+    role_1 = _new_training_episode_role()
+    role_1.initialize_policy()
+    buffer = role_1.rl_algorithm.create_buffer(time_step="1h")
+    role_1.load_inter_episodic_data(
+        {
+            "buffer": buffer,
+            "actors_and_critics": None,
+            "max_eval": {},
+            "all_eval": {},
+            "avg_all_eval": [],
+            "episodes_done": 0,
+            "eval_episodes_done": 0,
+        }
+    )
+    obs_1, actions_1, rewards_1 = _random_transitions(role_1.rl_algorithm, 4, rng)
+    role_1.rl_algorithm.buffer.add(obs_1, actions_1, rewards_1)
+
+    inter_episodic_data = role_1.get_inter_episodic_data()
+    inter_episodic_data["episodes_done"] = 1
+
+    # episode 2: a new learning role and algorithm get the stored data
+    role_2 = _new_training_episode_role()
+    role_2.load_inter_episodic_data(inter_episodic_data)
+
+    carried = role_2.rl_algorithm.buffer
+    assert role_2.rl_algorithm is not role_1.rl_algorithm
+    assert carried is buffer
+    assert carried.size() == 4
+    np.testing.assert_allclose(carried.observations[:4], obs_1, rtol=1e-6)
+    np.testing.assert_allclose(carried.actions[:4], actions_1, rtol=1e-6)
+    np.testing.assert_allclose(carried.rewards[:4], rewards_1[..., 0], rtol=1e-6)
+
+    # new experience is appended after the carried one instead of overwriting it
+    obs_2, actions_2, rewards_2 = _random_transitions(role_2.rl_algorithm, 2, rng)
+    carried.add(obs_2, actions_2, rewards_2)
+
+    assert carried.size() == 6
+    np.testing.assert_allclose(carried.observations[:4], obs_1, rtol=1e-6)
+    np.testing.assert_allclose(carried.observations[4:6], obs_2, rtol=1e-6)
+
+
+@pytest.mark.require_learning
 async def test_atomic_swap_no_data_loss(learning_role):
     """
     Test that the atomic swap in store_to_buffer_and_update does not lose data
@@ -141,9 +379,9 @@ async def test_atomic_swap_no_data_loss(learning_role):
     # ts2 has no reward yet
 
     # Verify data is in cache before swap
-    assert ts1 in learning_role.all_obs
-    assert ts2 in learning_role.all_obs
-    assert len(learning_role.all_obs) == 2
+    assert ts1 in learning_role.cache["obs"]
+    assert ts2 in learning_role.cache["obs"]
+    assert len(learning_role.cache["obs"]) == 2
 
     # Now call store_to_buffer_and_update (atomic swap happens here)
     # Since we're in evaluation_mode, it won't try to update buffer/policy
@@ -155,8 +393,8 @@ async def test_atomic_swap_no_data_loss(learning_role):
 
     # After swap: ts1 should be processed, ts2 (last timestamp) should be carried over
     # The cache should now only contain ts2's obs/actions/noises (carried over)
-    assert ts2 in learning_role.all_obs, "ts2 should be carried over after swap"
-    assert ts1 not in learning_role.all_obs, (
+    assert ts2 in learning_role.cache["obs"], "ts2 should be carried over after swap"
+    assert ts1 not in learning_role.cache["obs"], (
         "ts1 should have been processed and removed"
     )
 
@@ -173,27 +411,31 @@ async def test_atomic_swap_no_data_loss(learning_role):
     )
 
     # Verify new data is in cache (not lost due to atomic swap)
-    assert ts3 in learning_role.all_obs, "ts3 should be in new cache after swap"
-    assert ts3 in learning_role.all_actions, "ts3 actions should be in new cache"
-    assert ts3 in learning_role.all_rewards, "ts3 rewards should be in new cache"
+    assert ts3 in learning_role.cache["obs"], "ts3 should be in new cache after swap"
+    assert ts3 in learning_role.cache["actions"], "ts3 actions should be in new cache"
+    assert ts3 in learning_role.cache["rewards"], "ts3 rewards should be in new cache"
 
     # Verify ts2 carried-over data is still there
-    assert ts2 in learning_role.all_obs, "ts2 should still be carried over"
-    assert ts2 in learning_role.all_actions, "ts2 actions should still be carried over"
-    assert ts2 in learning_role.all_rewards, "ts2 rewards should still be carried over"
+    assert ts2 in learning_role.cache["obs"], "ts2 should still be carried over"
+    assert ts2 in learning_role.cache["actions"], (
+        "ts2 actions should still be carried over"
+    )
+    assert ts2 in learning_role.cache["rewards"], (
+        "ts2 rewards should still be carried over"
+    )
 
     # Verify the actual data content
-    assert len(learning_role.all_obs[ts3]["unit_1"]) == 1
-    assert th.equal(learning_role.all_obs[ts3]["unit_1"][0], obs_ts3)
-    assert len(learning_role.all_actions[ts3]["unit_1"]) == 1
-    assert th.equal(learning_role.all_actions[ts3]["unit_1"][0], action_ts3)
+    assert len(learning_role.cache["obs"][ts3]["unit_1"]) == 1
+    assert th.equal(learning_role.cache["obs"][ts3]["unit_1"][0], obs_ts3)
+    assert len(learning_role.cache["actions"][ts3]["unit_1"]) == 1
+    assert th.equal(learning_role.cache["actions"][ts3]["unit_1"][0], action_ts3)
 
     # all timesteps are complete now, so no carry-over should happen in the next swap
     await learning_role.store_to_buffer_and_update()
-    assert ts2 not in learning_role.all_obs, (
+    assert ts2 not in learning_role.cache["obs"], (
         "ts2 should have been processed in next swap"
     )
-    assert ts3 not in learning_role.all_obs, (
+    assert ts3 not in learning_role.cache["obs"], (
         "ts3 should have been processed in next swap"
     )
 
@@ -235,23 +477,23 @@ async def test_atomic_swap_carries_over_two_incomplete_timesteps(learning_role):
     await learning_role.store_to_buffer_and_update()
 
     # Both incomplete timesteps should remain in cache
-    assert ts3 in learning_role.all_obs, "ts3 should be carried over"
-    assert ts4 in learning_role.all_obs, "ts4 should be carried over"
-    assert ts3 in learning_role.all_actions, "ts3 actions should be carried over"
-    assert ts4 in learning_role.all_actions, "ts4 actions should be carried over"
+    assert ts3 in learning_role.cache["obs"], "ts3 should be carried over"
+    assert ts4 in learning_role.cache["obs"], "ts4 should be carried over"
+    assert ts3 in learning_role.cache["actions"], "ts3 actions should be carried over"
+    assert ts4 in learning_role.cache["actions"], "ts4 actions should be carried over"
 
     # Already complete timesteps should be processed and removed from cache
-    assert ts1 not in learning_role.all_obs, "ts1 should have been processed"
-    assert ts2 not in learning_role.all_obs, "ts2 should have been processed"
+    assert ts1 not in learning_role.cache["obs"], "ts1 should have been processed"
+    assert ts2 not in learning_role.cache["obs"], "ts2 should have been processed"
 
     # Add missing rewards after carry-over and ensure data consistency
     learning_role.add_reward_to_cache("unit_1", ts3, 30.0, regret=0.0, profit=30.0)
     learning_role.add_reward_to_cache("unit_1", ts4, 40.0, regret=0.0, profit=40.0)
 
-    assert ts3 in learning_role.all_obs, (
+    assert ts3 in learning_role.cache["obs"], (
         "ts3 reward should be accepted after carry-over"
     )
-    assert ts4 in learning_role.all_obs, (
+    assert ts4 in learning_role.cache["obs"], (
         "ts4 reward should be accepted after carry-over"
     )
 
@@ -304,28 +546,28 @@ async def test_atomic_swap_concurrent_writes(learning_role):
     )
 
     # Verify concurrent data was NOT lost
-    assert concurrent_data_ts in learning_role.all_obs, (
+    assert concurrent_data_ts in learning_role.cache["obs"], (
         "Concurrent data should be in cache after swap"
     )
-    assert concurrent_data_ts in learning_role.all_actions, (
+    assert concurrent_data_ts in learning_role.cache["actions"], (
         "Concurrent actions should be in cache"
     )
-    assert concurrent_data_ts in learning_role.all_rewards, (
+    assert concurrent_data_ts in learning_role.cache["rewards"], (
         "Concurrent rewards should be in cache"
     )
 
     # Verify that the original data added before swap is cleared (since it should have been processed)
-    assert ts1 not in learning_role.all_obs, (
+    assert ts1 not in learning_role.cache["obs"], (
         "ts1 should have been processed and moved to buffer"
     )
-    assert ts2 not in learning_role.all_obs, (
+    assert ts2 not in learning_role.cache["obs"], (
         "ts2 should have been processed and moved to buffer"
     )
 
     # Verify data content
-    assert len(learning_role.all_obs[concurrent_data_ts]["unit_1"]) == 1
+    assert len(learning_role.cache["obs"][concurrent_data_ts]["unit_1"]) == 1
     assert th.equal(
-        learning_role.all_obs[concurrent_data_ts]["unit_1"][0], concurrent_obs
+        learning_role.cache["obs"][concurrent_data_ts]["unit_1"][0], concurrent_obs
     )
 
 
@@ -417,7 +659,8 @@ def test_load_inter_episodic_data_applies_noise_decay():
         start=start,
         end=end,
     )
-    learn.rl_algorithm = MagicMock()
+    # keep the real algorithm, it owns the noise schedule and the progress calculation
+    learn.initialize_policy = MagicMock()
     # strategies of a new episode start with the initial noise_dt
     strategy = MagicMock()
     strategy.action_noise = NormalActionNoise(action_dimension=2, dt=1)
@@ -437,3 +680,52 @@ def test_load_inter_episodic_data_applies_noise_decay():
 
     # 2 of 4 learning episodes done -> half of the noise_dt is left
     assert strategy.action_noise.dt == pytest.approx(0.5)
+
+
+@pytest.mark.require_learning
+@pytest.mark.parametrize(
+    ("episodes_done", "continue_learning", "actor_loaded", "expected_mode"),
+    [
+        (0, False, False, True),  # still collecting initial experience
+        (1, False, False, False),  # initial experience collected
+        (0, True, True, False),  # continued learning with a trained actor
+        (0, True, False, True),  # continued learning, but this actor is new
+    ],
+)
+def test_episode_start_ends_initial_exploration(
+    episodes_done, continue_learning, actor_loaded, expected_mode
+):
+    from assume.reinforcement_learning.learning_utils import NormalActionNoise
+
+    learn = Learning(
+        LearningConfig(
+            train_freq="1h",
+            algorithm={"name": "matd3", "episodes_collecting_initial_experience": 1},
+            learning_mode=True,
+            continue_learning=continue_learning,
+            trained_policies_load_path="unused",
+            training_episodes=5,
+        ),
+        start=start,
+        end=end,
+    )
+    learn.initialize_policy = MagicMock()
+    # strategies of a new episode start in initial exploration mode
+    strategy = MagicMock(collect_initial_experience_mode=True)
+    strategy.action_noise = NormalActionNoise(action_dimension=2, dt=1)
+    strategy.actor.loaded = actor_loaded
+    learn.rl_strats["test_id"] = strategy
+
+    learn.load_inter_episodic_data(
+        {
+            "episodes_done": episodes_done,
+            "eval_episodes_done": 0,
+            "max_eval": {},
+            "all_eval": {},
+            "avg_all_eval": [],
+            "buffer": None,
+            "actors_and_critics": None,
+        }
+    )
+
+    assert strategy.collect_initial_experience_mode is expected_mode

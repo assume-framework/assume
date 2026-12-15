@@ -7,61 +7,194 @@ import logging
 import os
 from pathlib import Path
 
+import pandas as pd
 import torch as th
+from torch import nn
 from torch.optim import AdamW
 
-from assume.reinforcement_learning.algorithms import actor_architecture_aliases
-from assume.reinforcement_learning.learning_utils import transfer_weights
+from assume.common.base import LearningStrategy
+from assume.common.utils import timestamp2datetime
+from assume.reinforcement_learning.learning_utils import (
+    transfer_weights,
+)
 
 logger = logging.getLogger(__name__)
 
 
 class RLAlgorithm:
-    """
-    The base RL model class. To implement your own RL algorithm, you need to subclass this class and implement the `update_policy` method.
+    """Base reinforcement learning algorithm class.
 
-    Args:
-        learning_role (Learning Role object): Learning object
+    This is the foundation class for all Reinforcement Learning algorithms in the framework.
+    To implement a custom RL algorithm, subclass this class and override the `update_policy` and `get_action` methods.
+
+    The class provides common functionality for:
+    - Learning rate scheduling
+    - Parameter saving/loading
+    - Device management
+
+    Attributes:
+        learning_role: The learning role object containing configuration and strategies.
+        learning_config: Configuration parameters from the learning role.
+        device: The computation device (CPU/GPU) for tensors.
+        float_type: The floating point precision type for computations.
+        actor_architecture_class: The actor network class selected by
+            ``learning_config.actor_architecture`` (see ``get_actor_class``).
+
+    Example:
+        >>> class CustomAlgorithm(RLAlgorithm):
+        ...     def update_policy(self):
+        ...         # Custom policy update logic
+        ...         pass
+        ...     def get_action(self, strategy, obs):
+        ...         # Custom action selection logic
+        ...         pass
     """
 
-    def __init__(
-        self,
-        # init learning_role as object of Learning class
-        learning_role,
-    ):
+    # Per-timestep fields this algorithm caches in the learning role before they are written to the buffer (see ``Learning.cache`` in
+    # learning_role.py). Subclasses extend this tuple with whatever extra data
+    # their update step needs, e.g. PPO/MAPPO add log probabilities.
+    buffer_fields: tuple[str, ...] = (
+        "obs",
+        "actions",
+        "noises",
+        "rewards",
+        "regret",
+        "profit",
+    )
+
+    # Actor networks this algorithm can train, by their name in ``actor_architecture``.
+    # Declared per algorithm, as e.g. PPO needs stochastic actors and TD3 deterministic ones.
+    actor_architectures: dict[str, type[nn.Module]] = {}
+
+    @classmethod
+    def get_actor_class(cls, actor_architecture: str) -> type[nn.Module]:
+        """Return the actor network class for the given architecture name.
+
+        A class method, so the actor class is also available without an algorithm
+        instance, e.g. when a strategy loads a trained actor outside of training.
+
+        Args:
+            actor_architecture: The architecture name, e.g. "mlp" or "lstm".
+
+        Returns:
+            The actor network class.
+
+        Raises:
+            ValueError: If this algorithm does not support the architecture.
+        """
+        if actor_architecture not in cls.actor_architectures:
+            raise ValueError(
+                f"Actor architecture '{actor_architecture}' is not available for {cls.__name__}. "
+                f"Supported architectures are {list(cls.actor_architectures)}"
+            )
+        return cls.actor_architectures[actor_architecture]
+
+    def __init__(self, learning_role):
+        """Initialize the RL algorithm.
+
+        Args:
+            learning_role: Learning role object containing configuration and strategies.
+                Must be an instance of the Learning class.
+        """
         super().__init__()
 
         self.learning_role = learning_role
         self.learning_config = learning_role.learning_config
+        self.algorithm_config = self.learning_config.algorithm_config
 
-        if self.learning_config.actor_architecture in actor_architecture_aliases.keys():
-            self.actor_architecture_class = actor_architecture_aliases[
-                self.learning_config.actor_architecture
-            ]
-        else:
-            raise ValueError(
-                f"Policy '{self.learning_config.actor_architecture}' unknown. Supported architectures are {list(actor_architecture_aliases.keys())}"
-            )
+        self.actor_architecture_class = self.get_actor_class(
+            self.learning_config.actor_architecture
+        )
 
         self.device = self.learning_role.device
         self.float_type = self.learning_role.float_type
+
+        # Placeholder for exploration noise schedule
+        self.setup_action_noise_schedule()
+
+        # Algorithms that add noise to a deterministic actor set this from their config (see DDPG/TD3)
+        self.episodes_collecting_initial_experience = 0
+
+        # Experience buffer depending on the algorithm type
+        self.buffer = None
+
+    def setup_action_noise_schedule(self) -> None:
+        """Set up the exploration noise schedule of the algorithm,
+        to be specified by the specific subclass algorithm.
+        """
+
+    def setup_strategy_noise(self, strategy: LearningStrategy) -> None:
+        """Attach the exploration noise to a registered strategy,
+            to be specified by the specific subclass algorithm.
+
+        Called by the learning role whenever a strategy registers itself.
+
+        Args:
+            strategy: The learning strategy that registered with the learning role.
+        """
+
+    def get_progress_remaining(self, timestamp: float | None = None) -> float:
+        """Get the remaining learning progress from the simulation run.
+
+        Considers the initial experience episodes, the training episodes and the
+        elapsed time within the current episode. Algorithms without an initial
+        experience phase (e.g. PPO) keep ``episodes_collecting_initial_experience``
+        at 0, so the progress then only depends on the training episodes.
+
+        Args:
+            timestamp: The timestamp to get the progress for. Defaults to the current
+                simulation time. Pass it explicitly when the world clock is not
+                running yet, e.g. at the start of an episode.
+
+        Returns:
+            The remaining progress as a float between 0 and 1.
+        """
+        if timestamp is None:
+            timestamp = self.learning_role.context.current_timestamp
+        total_duration = self.learning_role.end - self.learning_role.start
+        elapsed_duration = timestamp - self.learning_role.start
+
+        initial_experience_episodes = self.episodes_collecting_initial_experience
+        learning_episodes = (
+            self.learning_config.training_episodes - initial_experience_episodes
+        )
+
+        if self.learning_role.episodes_done < initial_experience_episodes:
+            progress_remaining = 1
+        else:
+            progress_remaining = (
+                1
+                - (
+                    (self.learning_role.episodes_done - initial_experience_episodes)
+                    / learning_episodes
+                )
+                - ((1 / learning_episodes) * (elapsed_duration / total_duration))
+            )
+
+        return progress_remaining
 
     def update_learning_rate(
         self,
         optimizers: list[th.optim.Optimizer] | th.optim.Optimizer,
         learning_rate: float,
     ) -> None:
-        """
-        Update the optimizers learning rate using the current learning rate schedule and the current progress remaining (from 1 to 0).
+        """Update optimizer learning rates.
+
+        Sets the learning rate for one or more optimizers. Handles both single
+        optimizers and lists of optimizers uniformly.
 
         Args:
-            optimizers (List[th.optim.Optimizer] | th.optim.Optimizer): An optimizer or a list of optimizers.
+            optimizers: A single optimizer or list of optimizers to update.
+            learning_rate: The new learning rate value to set.
 
         Note:
-            Adapted from SB3:
+            Adapted from Stable Baselines 3:
             - https://github.com/DLR-RM/stable-baselines3/blob/512eea923afad6f6da4bb53d72b6ea4c6d856e59/stable_baselines3/common/base_class.py#L286
             - https://github.com/DLR-RM/stable-baselines3/blob/512eea923afad6f6da4bb53d72b6ea4c6d856e59/stable_baselines3/common/utils.py#L68
 
+        Example:
+            >>> optimizer = AdamW(model.parameters(), lr=0.001)
+            >>> algorithm.update_learning_rate(optimizer, 0.0001)
         """
 
         if not isinstance(optimizers, list):
@@ -70,30 +203,205 @@ class RLAlgorithm:
             for param_group in optimizer.param_groups:
                 param_group["lr"] = learning_rate
 
-    def update_policy(self):
-        logger.error(
-            "No policy update function of the used Rl algorithm was defined. Please define how the policies should be updated in the specific algorithm you use"
-        )
+    def get_action(
+        self, strategy: "LearningStrategy", obs: th.Tensor
+    ) -> tuple[th.Tensor, th.Tensor, dict[str, object] | None]:
+        """Sample an action for strategy given observation *obs*.
 
-    def load_obj(self, directory: Path):
-        """
-        Load an object from a specified directory.
-
-        This method loads an object, typically saved as a checkpoint file, from the specified
-        directory and returns it. It uses the `torch.load` function and specifies the device for loading.
+        Each concrete algorithm overrides this method with its own sampling
+        logic.
 
         Args:
-            directory (Path): The path from which the object should be loaded.
+            strategy: The TorchLearningStrategy instance requesting an action.
+            obs: Flat observation tensor for a single time-step.
 
         Returns:
-            object: The loaded object.
+            A (action, noise, extra_data) tuple. `action` and `noise` are
+            tensors on the same device as strategy. `extra_data` is a dict
+            mapping buffer field name to value for whatever extra data this
+            algorithm wants cached alongside the action (see
+            ``RLAlgorithm.buffer_fields``), or None when there is nothing
+            extra to cache. The caller passes it to
+            ``Learning.add_actions_to_cache`` and ``store_experience`` writes
+            it into the buffer. Off-policy algorithms (DDPG, TD3) return None,
+            PPO returns ``log_probs``, ``latent_actions`` and ``policy_versions``
+            in learning mode and None in evaluation mode.
+        """
+        raise NotImplementedError(f"{type(self).__name__} must implement get_action()")
+
+    def create_buffer(self, time_step):
+        """Create the experience buffer this algorithm learns from.
+
+        Called once per training episode (see ``run_learning``), after ``initialize_policy``
+        so that obs/act dimensions exist, and after all strategies have registered with
+        the learning role.
+
+        Args:
+            time_step: The simulation time step. Used by on-policy algorithms to
+                size the rollout to one ``train_freq`` window; off-policy
+                algorithms ignore it.
+
+        Returns:
+            The buffer, which the caller stores in ``inter_episodic_data`` and
+            re-injects into every subsequent episode's algorithm instance.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} must implement create_buffer()"
+        )
+
+    def store_experience(self, cache: dict, device) -> None:
+        """Write one update window of cached experience into ``self.buffer``.
+
+        Called from ``Learning._store_to_buffer_and_update_sync`` once the cache
+        has been validated, just before ``update_policy``.
+
+        Args:
+            cache: Maps each of ``self.buffer_fields`` to a nested dict of
+                ``{timestamp: {unit_id: [value]}}``.
+            device: The device the transformed data should be built on.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} must implement store_experience()"
+        )
+
+    def _updates_per_episode(self) -> int:
+        """Number of ``train_freq`` intervals in the simulation horizon.
+
+        This is how many times an update (and thus a call to
+        ``write_rl_grad_params_to_output``) fires per episode — used to
+        translate a per-episode step count into a cross-episode offset,
+        since ``Learning.update_steps`` resets to 0 every episode (a fresh
+        ``Learning`` instance is built per episode, see ``init_logging``),
+        while ``episodes_done`` persists across episodes.
+        """
+
+        start = timestamp2datetime(self.learning_role.start)
+        end = timestamp2datetime(self.learning_role.end)
+        return int((end - start) / pd.Timedelta(self.learning_config.train_freq))
+
+    def compute_gradient_step_range(
+        self, unit_params_list: list[dict]
+    ) -> tuple[range, int]:
+        """Compute the gradient-step range and base step for output logging.
+
+        Called from ``Learning.write_rl_grad_params_to_output`` to determine
+        how many gradient steps were performed in this update call, and what
+        global step index (across the whole training run so far) to start
+        counting from.
+
+        This default implementation covers off-policy algorithms (TD3/DDPG),
+        which perform a fixed, configured number of gradient steps per update
+        and need to account for gradient steps done in previous episodes
+        (see ``_updates_per_episode``). PPO/MAPPO override this: they have no
+        "initial experience" phase and no fixed configured `gradient_steps`
+        (the number of steps per update equals `len(unit_params_list)`), but
+        still need the same kind of cross-episode offset.
+
+        Args:
+            unit_params_list: List of per-gradient-step dicts mapping unit_id
+                to its actor/critic losses for that step.
+
+        Returns:
+            A (gradient_step_range, base_step) tuple.
+        """
+        learning_role = self.learning_role
+        off_policy_config = self.algorithm_config
+
+        actual_gradient_steps = off_policy_config.gradient_steps
+        gradient_step_range = range(actual_gradient_steps)
+
+        # gradient steps performed in previous training episodes
+        gradient_steps_done = (
+            max(
+                learning_role.episodes_done
+                - self.episodes_collecting_initial_experience,
+                0,
+            )
+            * self._updates_per_episode()
+            * off_policy_config.gradient_steps
+        )
+        base_step = (
+            gradient_steps_done + learning_role.update_steps * actual_gradient_steps
+        )
+
+        return gradient_step_range, base_step
+
+    def update_policy(self) -> None:
+        """Update the policy parameters.
+
+        This method must be overridden by subclasses to implement the specific
+        policy update logic for each RL algorithm. The base implementation raises
+        an error to enforce this requirement.
+
+        Raises:
+            NotImplementedError: If called on the base class without override.
+
+        Example:
+            >>> class CustomAlgorithm(RLAlgorithm):
+            ...     def update_policy(self):
+            ...         # Implement algorithm-specific policy update
+            ...         pass
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} must implement update_policy()"
+        )
+
+    def on_episode_start(self) -> None:
+        """Optional hook: prepare the strategies for the episode that is about to run.
+
+        Called by ``Learning.load_inter_episodic_data`` at the start of every training
+        and evaluation episode, after the strategies of the episode have registered
+        and the policy, the buffer and ``episodes_done`` have been loaded.
+
+        The default does nothing. Off-policy algorithms (DDPG, TD3) override this to
+        set the exploration of the newly created strategies for the episode.
+        """
+
+    def on_episode_end(self) -> None:
+        """Optional hook: finish the episode before its policy and buffer are stored.
+
+        Called once per training episode by ``Learning.store_to_buffer_and_update``,
+        right after the last scheduled policy update. The simulation is still
+        running then, so an update made here is logged like any other and is part
+        of the policy that is stored afterwards. Unlike ``on_episode_start``, it is
+        not called in evaluation episodes, as they do not train.
+
+        The default does nothing, so the buffer is carried over into the next
+        episode, as off-policy algorithms (DDPG, TD3) need for their replay buffer.
+        On-policy algorithms (PPO) override this to train on the experience that
+        is still left in the buffer and then clear it.
+        """
+
+    def load_obj(self, directory: Path):
+        """Load a serialized object from directory.
+
+        Loads a PyTorch serialized object from the specified directory path.
+        The object is loaded onto the device specified by the algorithm's configuration.
+
+        Args:
+            directory: Path to the serialized object (.pt file).
+
+        Returns:
+            object: The deserialized Python object.
+
+        Example:
+            >>> model_state = algorithm.load_obj('/path/to/checkpoint.pt')
         """
         return th.load(directory, map_location=self.device, weights_only=True)
 
     def load_params(self, directory: Path) -> None:
+        """Load learning parameters from disk.
+
+        Abstract method that should be implemented by subclasses to load
+        algorithm-specific parameters from the specified directory.
+
+        Args:
+            directory: Path to the directory containing saved parameters.
+
+        Raises:
+            NotImplementedError: If called on the base class without override.
         """
-        Load learning params - abstract method to be implemented by the Learning Algorithm
-        """
+        raise NotImplementedError(f"{type(self).__name__} must implement load_params()")
 
 
 class ActorCriticAlgorithm(RLAlgorithm):

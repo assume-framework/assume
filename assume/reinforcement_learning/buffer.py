@@ -8,6 +8,8 @@ from typing import NamedTuple
 import numpy as np
 import torch as th
 
+from assume.common.utils import convert_to_tensors
+
 try:
     # Check memory used by replay buffer when possible
     import psutil
@@ -16,6 +18,16 @@ except ImportError:
 
 
 class ReplayBufferSamples(NamedTuple):
+    """Container for replay buffer samples.
+
+
+    Attributes:
+        observations: States/observations the agent saw.
+        actions: Actions the agent took.
+        next_observations: States/observations the agent saw after taking the action.
+        rewards: Rewards the agent received for taking the action.
+    """
+
     observations: th.Tensor
     actions: th.Tensor
     next_observations: th.Tensor
@@ -32,7 +44,8 @@ class ReplayBuffer:
         device: str,
         float_type,
     ):
-        """
+        """Initialize the replay buffer.
+
         A class that represents a replay buffer for storing observations, actions, and rewards.
         The replay buffer is implemented as a circular buffer, where the oldest experiences are discarded when the buffer is full.
 
@@ -91,7 +104,6 @@ class ReplayBuffer:
                 )
 
     def size(self):
-        # write docstring for this function
         """
         Return the current size of the buffer (i.e. number of transitions
         stored in the buffer).
@@ -102,32 +114,13 @@ class ReplayBuffer:
         """
         return self.buffer_size if self.full else self.pos
 
-    def to_torch(self, array: np.array, copy=True):
-        """
-        Converts a numpy array to a PyTorch tensor. Note: It copies the data by default.
-
-        Args:
-            array (numpy.ndarray): The numpy array to convert.
-            copy (bool, optional): Whether to copy the data or not
-                (may be useful to avoid changing things by reference). Defaults to True.
-
-        Returns:
-            torch.Tensor: The converted PyTorch tensor.
-        """
-
-        if copy:
-            return th.tensor(array, dtype=self.th_float_type, device=self.device)
-
-        return th.as_tensor(array, dtype=self.th_float_type, device=self.device)
-
     def add(
         self,
         obs: np.ndarray,
         actions: np.ndarray,
         reward: np.ndarray,
     ):
-        """
-        Adds an observation, action, and reward of all agents to the replay buffer.
+        """Add an observation, action, and reward of all agents to the replay buffer.
 
         Args:
             obs (numpy.ndarray): The observation to add.
@@ -156,8 +149,7 @@ class ReplayBuffer:
         self.pos = end % self.buffer_size
 
     def sample(self, batch_size: int) -> ReplayBufferSamples:
-        """
-        Samples a random batch of experiences from the replay buffer.
+        """Sample a random batch of experiences from the replay buffer.
 
         Args:
             batch_size (int): The number of experiences to sample.
@@ -181,4 +173,11 @@ class ReplayBuffer:
             self.rewards[batch_inds],
         )
 
-        return ReplayBufferSamples(*tuple(map(self.to_torch, data)))
+        return ReplayBufferSamples(
+            *tuple(
+                convert_to_tensors(
+                    array=x, dtype=self.th_float_type, device=self.device
+                )
+                for x in data
+            )
+        )
