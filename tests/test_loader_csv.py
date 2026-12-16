@@ -245,3 +245,25 @@ def test_setup_world_copies_study_case_seed_into_learning_config():
     setup_world(world=world)
 
     assert world.learning_config.seed == 7
+
+
+@pytest.mark.require_learning
+@pytest.mark.parametrize(
+    "study_case_seed, expected",
+    [({}, 42), ({"seed": None}, None)],
+    ids=["no seed key", "seeding disabled"],
+)
+def test_setup_world_learning_seed_default(study_case_seed, expected):
+    """Without any seed key, learning is seeded like the simulation."""
+    world = World()
+    world.scenario_data = load_config_and_create_forecaster(
+        inputs_path="examples/inputs", scenario="example_02a", study_case="tiny"
+    )
+    config = world.scenario_data["config"]
+    config.pop("seed", None)
+    config.update(study_case_seed)
+    config["learning_config"].pop("seed", None)
+
+    setup_world(world=world)
+
+    assert world.learning_config.seed == expected
