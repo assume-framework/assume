@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 
 from assume.common.fast_pandas import FastIndex, FastSeries
-from assume.common.forecaster import ForecastIndex, ForecastSeries
+from assume.common.forecaster import ForecastIndex, ForecastSeries, log_once
 from assume.common.market_objects import MarketConfig, is_renewable
 from assume.markets.clearing_algorithms.simple import clear_merit_order
 from assume.strategies import EnergyHeuristicElasticStrategy
@@ -181,7 +181,9 @@ def calculate_naive_price(
         - without any bids, the price is 0.
     """
     if config.market_mechanism not in ("pay_as_clear", "pay_as_bid"):
-        log.info(
+        log_once(
+            log,
+            logging.INFO,
             "Price forecast for market '%s' (%s) uses a merit order of simple bids, "
             "block orders and grid constraints are not considered.",
             config.market_id,
@@ -358,9 +360,11 @@ def calculate_naive_congestion_signal(
 
     demand_unit_nodes = {demand.node for demand in demand_units}
     if not all(node in buses.index for node in demand_unit_nodes):
-        log.warning(
+        log_once(
+            log,
+            logging.WARNING,
             "Node-specific congestion signals forecast could not be calculated. "
-            "Not all unit nodes are available in buses."
+            "Not all unit nodes are available in buses.",
         )
         return {}
 
@@ -468,9 +472,11 @@ def calculate_naive_renewable_utilisation(
 
     demand_unit_nodes = {demand.node for demand in demand_units}
     if not all(node in buses.index for node in demand_unit_nodes):
-        log.warning(
+        log_once(
+            log,
+            logging.WARNING,
             "Node-specific renewable utilisation forecasts could not be calculated. "
-            "Not all unit nodes are available in buses."
+            "Not all unit nodes are available in buses.",
         )
         return {}
 
