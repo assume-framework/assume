@@ -3,29 +3,21 @@
 # SPDX-License-Identifier: MIT
 
 import logging
-from datetime import datetime, timedelta
-from dateutil import rrule as rr
 import pandas as pd
 import yaml
 from pathlib import Path
+import pypsa
 
 from assume import World
 from assume.scenario.loader_entsoe import load_entsoe
 from assume.scenario.loader_csv import load_market_configs, read_grid
-from assume.common.market_objects import MarketConfig, MarketProduct
-from assume.common.forecaster import (
-    DemandForecaster,
-    PowerplantForecaster,
-    UnitForecaster,
-)
-from tests.test_exchanges import market_config
 
 log = logging.getLogger(__name__)
 
 csv_path = ""
 scenarios = {
-    "test_core": {"scenario":"core-entsoe", "study_case":"test"},
-    "base_core": {"scenario":"core-entsoe", "study_case":"base"},
+    "test_core": {"scenario":"core-entsoe", "study_case":"test", "areas":"DE_LU, FR"}, # with DE_LU and FR
+    "base_core": {"scenario":"core-entsoe", "study_case":"base", "areas":"AT, BE, HR, CZ, FR, DE_LU, HU, NL, PL, RO, SK, SI"}, # with all areas
 }
 run = "base_core"
 study_case = scenarios[run]["study_case"]
@@ -45,9 +37,31 @@ index = pd.date_range(
         freq=config["time_step"],
     )
 
-areas = "AT, BE, HR, CZ, FR, DE_LU, HU, NL, PL, RO, SK, SI".split(",")
-# areas = "DE_LU, FR".split(",")
+areas = scenarios[run]["areas"].split(",")
 areas = [area.strip() for area in areas if area.strip()]
+
+# import pypsa network and check bus names and if the correct zones_identifier (e.g. 'zone_id') is present in n.buses
+pypsa_network_path = config.get("network_path")
+zones_identifier = config.get("zones_identifier", "zone_id")
+n = pypsa.Network(pypsa_network_path)
+acbuses = {'LUAC':'LU', 'DEAC':'DE', 'FRAC':'FR', 'ATAC':'AT', 'BEAC':'BE', 'HRAC':'HR', 'CZAC':'CZ', 'HUAC':'HU', 'NLAC':'NL', 'PLAC':'PL', 'ROAC':'RO', 'SKAC':'SK', 'SIAC':'SI'}
+n.buses.rename(acbuses, inplace=True)
+n.lines.loc[:, 'bus0'] = n.lines.loc[:, 'bus0'].replace(acbuses)
+n.lines.loc[:, 'bus1'] = n.lines.loc[:, 'bus1'].replace(acbuses)
+n.export_to_netcdf(pypsa_network_path)
+n = pypsa.Network(pypsa_network_path)  # reload network after renaming buses
+if zones_identifier not in n.buses.columns:
+    # warn
+    log.warning(f"zones_identifier '{zones_identifier}' not found in pypsa network buses. Available columns: {n.buses.columns}")
+# check if the area names correspond to the bus names in the pypsa network
+bus_names = n.buses.index
+if not all(area in bus_names for area in areas):
+    missing_areas = [area for area in areas if area not in bus_names]
+    log.warning(f"The following areas are not found in the pypsa network buses: {missing_areas}. Available bus names: {bus_names}")
+
+# n.buses.rename({'LUAC':'LU', 'DEAC':'DE', 'FRAC':'FR'}, inplace=True)
+# n.lines.loc[:, 'bus0'] = n.lines['bus0'].replace({'LUAC':'LU', 'DEAC':'DE', 'FRAC':'FR'})
+# n.lines.loc[:, 'bus1'] = n.lines['bus1'].replace({'LUAC':'LU', 'DEAC':'DE', 'FRAC':'FR'})
 
 if __name__ == "__main__":
     db_uri = "postgresql://assume:assume@localhost:5432/assume"
