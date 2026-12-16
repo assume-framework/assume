@@ -1037,7 +1037,7 @@ def setup_world(
     learning_dict = config.get("learning_config", {})
 
     if learning_dict and "seed" not in learning_dict:
-        learning_dict["seed"] = config.get("seed")
+        learning_dict["seed"] = config.get("seed", 42)
     # those settings need to be overridden before passing to the LearningConfig
     if learning_dict:
         # make sure that continue_learning implies learning_mode
