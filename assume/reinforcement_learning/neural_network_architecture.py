@@ -52,7 +52,11 @@ class Critic(nn.Module):
         self.hidden_sizes = hidden_sizes
 
     def _build_q_network(self) -> nn.ModuleList:
-        """Dynamically create a Q-network given the chosen hidden layer sizes."""
+        """Create the linear layers of a Q-network for the chosen hidden layer sizes.
+
+        The list holds linear layers only, so that the parameter names in saved
+        checkpoints stay ``<network>.0``, ``<network>.1``, ...
+        """
         layers = nn.ModuleList()
         input_dim = (
             self.obs_dim + self.act_dim
@@ -60,11 +64,17 @@ class Critic(nn.Module):
 
         for h in self.hidden_sizes:
             layers.append(nn.Linear(input_dim, h, dtype=self.float_type))
-            layers.append(nn.ReLU())
             input_dim = h
         layers.append(nn.Linear(input_dim, 1, dtype=self.float_type))  # Output Q-value
 
         return layers
+
+    @staticmethod
+    def _forward_network(layers: nn.ModuleList, x: th.Tensor) -> th.Tensor:
+        """Apply the layers with ReLU on all but the output layer."""
+        for layer in layers[:-1]:
+            x = F.relu(layer(x))
+        return layers[-1](x)
 
     def _init_weights(self):
         """Apply Xavier uniform initialisation to all Linear layers."""
@@ -108,13 +118,8 @@ class CriticTD3(Critic):
         xu = th.cat([obs, actions], dim=1)  # Concatenate obs & actions
 
         # Compute Q1
-        x1 = xu
-        for layer in self.q1_layers:
-            x1 = layer(x1)
-
-        x2 = xu
-        for layer in self.q2_layers:
-            x2 = layer(x2)
+        x1 = self._forward_network(self.q1_layers, xu)
+        x2 = self._forward_network(self.q2_layers, xu)
 
         return x1, x2
 
@@ -122,10 +127,7 @@ class CriticTD3(Critic):
         """Compute only Q1 (used during actor updates)."""
         x = th.cat([obs, actions], dim=1)
 
-        for layer in self.q1_layers:
-            x = layer(x)
-
-        return x
+        return self._forward_network(self.q1_layers, x)
 
 
 class CriticDDPG(Critic):
@@ -166,10 +168,7 @@ class CriticDDPG(Critic):
         xu = th.cat([obs, actions], dim=1)  # Concatenate obs & actions
 
         # Compute Q
-        for layer in self.q_layers:
-            xu = layer(xu)
-
-        return xu
+        return self._forward_network(self.q_layers, xu)
 
 
 class CriticPPO(Critic):
@@ -205,19 +204,13 @@ class CriticPPO(Critic):
 
     def _init_weights(self) -> None:
         """Apply orthogonal initialisation: sqrt(2) gain for hidden layers, 1.0 for the value head."""
-        linear_layers = [
-            layer for layer in self.v_layers if isinstance(layer, nn.Linear)
-        ]
-        for layer in linear_layers[:-1]:
+        for layer in self.v_layers[:-1]:
             orthogonal_init_weights(layer, gain=np.sqrt(2))
-        orthogonal_init_weights(linear_layers[-1], gain=1.0)
+        orthogonal_init_weights(self.v_layers[-1], gain=1.0)
 
     def forward(self, obs: th.Tensor) -> th.Tensor:
         """Returns V value."""
-        x = obs
-        for layer in self.v_layers:
-            x = layer(x)
-        return x
+        return self._forward_network(self.v_layers, obs)
 
 
 class Actor(nn.Module):
