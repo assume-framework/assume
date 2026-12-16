@@ -379,7 +379,7 @@ class Learning(Role):
             observation (torch.Tensor): The observation to be added.
 
         """
-        self.cache["obs"][start][unit_id].append(observation)
+        self._cache_once("obs", unit_id, start, observation)
 
     def add_actions_to_cache(
         self, unit_id, start, action, noise, extra_data: dict[str, object] | None = None
@@ -406,18 +406,11 @@ class Learning(Role):
             )
             return
 
-        self.cache["actions"][start][unit_id].append(action)
-        self.cache["noises"][start][unit_id].append(noise)
+        self._cache_once("actions", unit_id, start, action)
+        self._cache_once("noises", unit_id, start, noise)
 
-        if not extra_data:
-            return
-
-        for field, value in extra_data.items():
-            # Avoid duplicate appends if add_actions_to_cache is called
-            # multiple times for the same unit/timestamp during one market step.
-            if self.cache[field][start][unit_id]:
-                continue
-            self.cache[field][start][unit_id].append(value)
+        for field, value in (extra_data or {}).items():
+            self._cache_once(field, unit_id, start, value)
 
     def add_reward_to_cache(self, unit_id, start, reward, regret, profit) -> None:
         """Add the reward to the cache dict, per unit_id.
@@ -429,9 +422,19 @@ class Learning(Role):
             regret: The regret to be added.
             profit: The profit to be added.
         """
-        self.cache["rewards"][start][unit_id].append(reward)
-        self.cache["regret"][start][unit_id].append(regret)
-        self.cache["profit"][start][unit_id].append(profit)
+        self._cache_once("rewards", unit_id, start, reward)
+        self._cache_once("regret", unit_id, start, regret)
+        self._cache_once("profit", unit_id, start, profit)
+
+    def _cache_once(self, field: str, unit_id, start, value) -> None:
+        """Cache the first value of a field per unit and start time.
+
+        A unit which bids several times for the same start time, on two markets or
+        in successive openings of a rolling market, yields one experience.
+        """
+        values = self.cache[field][start][unit_id]
+        if not values:
+            values.append(value)
 
     def load_inter_episodic_data(self, inter_episodic_data):
         """Load the inter-episodic data from the dict stored across simulation runs.
