@@ -729,3 +729,23 @@ def test_episode_start_ends_initial_exploration(
     )
 
     assert strategy.collect_initial_experience_mode is expected_mode
+
+
+@pytest.mark.require_learning
+def test_cache_keeps_first_experience_per_unit_and_start(learning_role):
+    """Repeated bids for one start time yield a single experience."""
+    learning_role, th = learning_role
+
+    for value in (1.0, 2.0):
+        learning_role.add_observation_to_cache("unit_1", start, th.tensor([value]))
+        learning_role.add_actions_to_cache(
+            "unit_1", start, th.tensor([value]), th.tensor([value])
+        )
+        learning_role.add_reward_to_cache(
+            "unit_1", start, value, regret=value, profit=value
+        )
+
+    for field in ("obs", "actions", "noises", "rewards", "regret", "profit"):
+        values = learning_role.cache[field][start]["unit_1"]
+        assert len(values) == 1, field
+        assert float(values[0]) == 1.0, field
