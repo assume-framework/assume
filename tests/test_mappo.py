@@ -316,9 +316,7 @@ def test_mappo_value_head_uses_separate_initialization_gain():
         float_type=th.float32,
         unique_obs_dim=1,
     )
-    critic.v_layers = th.nn.ModuleList(
-        [th.nn.Linear(3, 1), th.nn.ReLU(), th.nn.Linear(1, 1)]
-    )
+    critic.v_layers = th.nn.ModuleList([th.nn.Linear(3, 1), th.nn.Linear(1, 1)])
 
     critic._init_weights()
 
@@ -327,11 +325,11 @@ def test_mappo_value_head_uses_separate_initialization_gain():
         critic.v_layers[0].weight.new_tensor(np.sqrt(2)),
     )
     assert th.isclose(
-        critic.v_layers[2].weight.norm(),
-        critic.v_layers[2].weight.new_tensor(1.0),
+        critic.v_layers[1].weight.norm(),
+        critic.v_layers[1].weight.new_tensor(1.0),
     )
     assert th.count_nonzero(critic.v_layers[0].bias) == 0
-    assert th.count_nonzero(critic.v_layers[2].bias) == 0
+    assert th.count_nonzero(critic.v_layers[1].bias) == 0
 
 
 @pytest.mark.require_learning
@@ -693,8 +691,8 @@ def test_mappo_transfers_critics_when_agent_order_changes(
             loaded["v_layers.0.weight"][:, : config["obs_dim"]],
             saved["v_layers.0.weight"][:, : config["obs_dim"]],
         )
+        assert th.equal(loaded["v_layers.1.weight"], saved["v_layers.1.weight"])
         assert th.equal(loaded["v_layers.2.weight"], saved["v_layers.2.weight"])
-        assert th.equal(loaded["v_layers.4.weight"], saved["v_layers.4.weight"])
         assert th.equal(
             loaded["v_layers.0.weight"][:, -config["unique_obs_dim"] :],
             initial_new_agent_slices[unit_id],

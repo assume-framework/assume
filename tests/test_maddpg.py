@@ -495,8 +495,8 @@ def test_maddpg_critic_transfer_is_atomic(saved_n_agent_model, base_learning_con
     save_dir, _ = saved_n_agent_model
     critic_path = Path(save_dir) / "critics" / "critic_agent_0.pt"
     checkpoint = th.load(critic_path, weights_only=True)
-    checkpoint["critic_target"]["q_layers.2.weight"] = checkpoint["critic_target"][
-        "q_layers.2.weight"
+    checkpoint["critic_target"]["q_layers.1.weight"] = checkpoint["critic_target"][
+        "q_layers.1.weight"
     ][:1]
     th.save(checkpoint, critic_path)
 

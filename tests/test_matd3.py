@@ -19,6 +19,7 @@ try:
         get_hidden_sizes,
         transfer_weights,
     )
+    from assume.reinforcement_learning.neural_network_architecture import CriticTD3
 
 except ImportError:
     pass
@@ -552,3 +553,19 @@ def test_transfer_weights_various_orders(prefix, new_id_order):
         b_key = f"{prefix}.{i}.bias"
         assert th.equal(new_state[w_key], old_state[w_key])
         assert th.equal(new_state[b_key], old_state[b_key])
+
+
+@pytest.mark.require_learning
+def test_critic_parameter_names_match_saved_checkpoints():
+    """Checkpoints name the critic layers by their position among the linear layers."""
+    critic = CriticTD3(
+        n_agents=2, obs_dim=4, act_dim=1, float_type=th.float32, unique_obs_dim=1
+    )
+
+    expected = {
+        f"{network}.{index}.{parameter}"
+        for network in ("q1_layers", "q2_layers")
+        for index in range(3)
+        for parameter in ("weight", "bias")
+    }
+    assert set(critic.state_dict()) == expected
