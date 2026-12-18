@@ -152,3 +152,9 @@ examples/notebooks/outputs
 *.nbconvert.ipynb
 fameSetup.yaml
 .claude
+
+
+Thesis_BESS/workflow/local_paths.py
+Thesis_BESS/data
+Thesis_BESS/output
+Thesis_BESS/archive
