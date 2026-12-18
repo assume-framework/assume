@@ -17,8 +17,6 @@ Implemented:
 - FRM and minRAM;
 - an explicit flow-based region.
 
-Only fixed 15-minute market time units are supported.
-
 Physical quantities remain in MW:
 
 - PTDFs;
@@ -50,8 +48,6 @@ logger = logging.getLogger(__name__)
 
 BASECASE_CONTINGENCY = "__basecase__"
 
-MTU_DURATION = timedelta(minutes=15)
-MTU_DURATION_HOURS = 0.25
 
 
 # ---------------------------------------------------------------------------
@@ -142,15 +138,20 @@ def _validate_network(
             )
 
 
-def _validate_15_minute_snapshots(
-    snapshots: pd.Index,
-) -> pd.DatetimeIndex:
-    """
-    Validate fixed 15-minute FBMC snapshots.
+def _validate_mtu_duration(mtu_duration) -> pd.Timedelta:
+    duration = pd.Timedelta(mtu_duration)
+    if duration not in (pd.Timedelta(minutes=15), pd.Timedelta(hours=1)):
+        raise ValueError("FBMC supports only 15-minute or hourly MTUs.")
+    return duration
 
-    Snapshots must be unique datetime timestamps on 15-minute boundaries.
-    Multiple snapshots must be ordered and separated by exactly 15 minutes.
-    """
+
+def _validate_snapshots(
+    snapshots: pd.Index,
+    mtu_duration,
+) -> pd.DatetimeIndex:
+    """Validate unique, aligned and consecutive FBMC snapshots."""
+    duration = _validate_mtu_duration(mtu_duration)
+
     try:
         timestamps = pd.DatetimeIndex(snapshots)
     except (TypeError, ValueError) as exc:
@@ -159,37 +160,34 @@ def _validate_15_minute_snapshots(
         ) from exc
 
     if timestamps.empty:
-        raise ValueError(
-            "No snapshots are available. Provide 15-minute snapshots "
-            "explicitly or store them in the PyPSA network."
-        )
-
+        raise ValueError("At least one FBMC snapshot is required.")
     if timestamps.hasnans:
         raise ValueError("FBMC snapshots must not contain null timestamps.")
-
     if timestamps.has_duplicates:
         raise ValueError("FBMC snapshots must be unique.")
 
     for timestamp in timestamps:
-        if (
-            timestamp.minute % 15 != 0
-            or timestamp.second != 0
-            or timestamp.microsecond != 0
-            or timestamp.nanosecond != 0
-        ):
+        aligned = (
+            timestamp.second == 0
+            and timestamp.microsecond == 0
+            and timestamp.nanosecond == 0
+        )
+        if duration == pd.Timedelta(hours=1):
+            aligned = aligned and timestamp.minute == 0
+        else:
+            aligned = aligned and timestamp.minute % 15 == 0
+
+        if not aligned:
             raise ValueError(
-                "FBMC snapshots must be aligned to 15-minute boundaries. "
-                f"Invalid timestamp: '{timestamp}'."
+                f"FBMC snapshot '{timestamp}' is not aligned to '{duration}'."
             )
 
     if len(timestamps) > 1:
         differences = timestamps[1:] - timestamps[:-1]
-
-        if not (differences == pd.Timedelta(MTU_DURATION)).all():
+        if not (differences == duration).all():
             raise ValueError(
-                "FBMC snapshots must be consecutive 15-minute timestamps. "
-                "Hourly, mixed-resolution, unordered, and gapped snapshot "
-                "inputs are not supported."
+                "FBMC snapshots must be consecutive and chronological "
+                f"with spacing '{duration}'."
             )
 
     return timestamps
@@ -198,56 +196,40 @@ def _validate_15_minute_snapshots(
 def _resolve_snapshots(
     network: pypsa.Network,
     snapshots: pd.Index | None,
+    mtu_duration,
 ) -> pd.DatetimeIndex:
-    """
-    Determine and validate snapshots used for the FBMC calculation.
-
-    If snapshots is omitted, the existing network snapshots are used.
-    Only fixed consecutive 15-minute snapshots are supported.
-    """
     if snapshots is None:
         snapshots = pd.Index(network.snapshots)
     else:
         snapshots = pd.Index(snapshots)
 
-    return _validate_15_minute_snapshots(snapshots)
+    return _validate_snapshots(snapshots, mtu_duration)
 
 
 def _set_objective_snapshot_weighting(
     network: pypsa.Network,
     snapshots: pd.DatetimeIndex,
+    mtu_duration,
 ) -> None:
-    """
-    Set the objective weighting to 0.25 hours for every 15-minute snapshot.
-
-    Only the objective weighting is changed. Physical quantities remain in MW,
-    and no other PyPSA snapshot-weighting columns are overwritten.
-    """
+    """Set objective weights in hours; physical quantities remain in MW."""
+    duration = _validate_mtu_duration(mtu_duration)
+    hours = float(duration / pd.Timedelta(hours=1))
     snapshot_weightings = getattr(network, "snapshot_weightings", None)
 
     if isinstance(snapshot_weightings, pd.DataFrame):
         if "objective" not in snapshot_weightings.columns:
             snapshot_weightings["objective"] = 1.0
-
-        snapshot_weightings.loc[
-            snapshots,
-            "objective",
-        ] = MTU_DURATION_HOURS
+        snapshot_weightings.loc[snapshots, "objective"] = hours
         return
 
     if isinstance(snapshot_weightings, pd.Series):
-        snapshot_weightings.loc[snapshots] = MTU_DURATION_HOURS
+        snapshot_weightings.loc[snapshots] = hours
         return
 
     raise RuntimeError(
         "The installed PyPSA version does not expose snapshot_weightings "
         "as a pandas DataFrame or Series."
     )
-
-
-# ---------------------------------------------------------------------------
-# Time-series handling and D-2 base case
-# ---------------------------------------------------------------------------
 
 
 def _line_capacity(
@@ -500,6 +482,7 @@ def solve_d2_base_case(
     solver_name: str | None = None,
     cnec_info: pd.DataFrame | None = None,
     n1_slack_penalty: float | None = None,
+    mtu_duration: timedelta = timedelta(minutes=15),
 ) -> dict:
     """
     Solve a nodal D-2 economic dispatch.
@@ -520,11 +503,11 @@ def solve_d2_base_case(
     if not 0.0 <= frm < 1.0:
         raise ValueError("frm must be a fraction in [0, 1).")
 
-    snapshots = _validate_15_minute_snapshots(pd.Index(snapshots))
+    snapshots = _validate_snapshots(pd.Index(snapshots), mtu_duration)
 
     n = network.copy()
     n.set_snapshots(snapshots)
-    _set_objective_snapshot_weighting(n, snapshots)
+    _set_objective_snapshot_weighting(n, snapshots, mtu_duration)
 
     load_profile = _load_profile(network, snapshots)
     generator_availability = _generator_availability_profile(network, snapshots)
@@ -1410,6 +1393,7 @@ def precompute_fbmc_parameters(
     snapshots: pd.Index | None = None,
     solver_name: str | None = None,
     n1_slack_penalty: float | None = None,
+    mtu_duration: timedelta = timedelta(minutes=15),
 ) -> dict:
     """
     Run the complete FBMC parameter pre-computation workflow.
@@ -1469,7 +1453,7 @@ def precompute_fbmc_parameters(
         raise ValueError("lodf_sensitivity must be a fraction in [0, 1].")
 
     _validate_network(network, zone_column)
-    snapshots = _resolve_snapshots(network, snapshots)
+    snapshots = _resolve_snapshots(network, snapshots, mtu_duration)
 
     market_zones = pd.Index(network.buses[zone_column].unique())
 
@@ -1502,6 +1486,7 @@ def precompute_fbmc_parameters(
         snapshots=snapshots,
         zone_column=zone_column,
         solver_name=solver_name,
+        mtu_duration=mtu_duration,
     )
 
     # 2. Nodal PTDFs.
@@ -1575,6 +1560,7 @@ def precompute_fbmc_parameters(
         frm=frm,
         cnes=cnes,
         solver_name=solver_name,
+        mtu_duration=mtu_duration,
         cnec_info=cnec_info,
         n1_slack_penalty=n1_slack_penalty,
     )

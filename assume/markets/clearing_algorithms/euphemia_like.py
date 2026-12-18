@@ -115,7 +115,6 @@ import tempfile
 import logging
 from collections import defaultdict
 from datetime import timedelta
-#from operator import itemgetter
 from pathlib import Path
 from time import perf_counter 
 from collections.abc import Mapping
@@ -127,7 +126,7 @@ import pypsa
 from mango import AgentAddress
 from pyomo.opt import OptSolver, SolverFactory, ProblemFormat
 
-from clearing_algorithm.fbmc_utils import (
+from assume.markets.clearing_algorithms.fbmc_utils import (
     precompute_fbmc_parameters,
     to_clearing_input,
 )
@@ -169,8 +168,6 @@ def _log_stage_duration(
 
 EPS = 1e-6  
 
-MTU_DURATION = timedelta(minutes=15)
-MTU_DURATION_HOURS = 0.25
 
 # Pricing classification only; not a solver feasibility tolerance.
 # 1e-7 MW = 0.1 W.
@@ -541,10 +538,10 @@ def _add_storage_constraints(
             model.storage_constraints.add(
                 model.soc[bid_id, timestamp]
                 == previous_soc
-                + MTU_DURATION_HOURS
+                + model.mtu_hours
                 * order["efficiency"]
                 * model.charge[bid_id, timestamp]
-                - MTU_DURATION_HOURS
+                - model.mtu_hours
                 * model.discharge[bid_id, timestamp]
             )
 
@@ -566,77 +563,139 @@ def _add_storage_constraints(
                 <= order["max_output_power"][timestamp]
             )
             
-def _validate_15_minute_market_products(
+def _validate_market_products(
     market_products: list[MarketProduct],
 ) -> pd.Index:
     """
-    Validate fixed 15-minute market products.
+    Validate a uniform run of 15-minute or hourly market products.
 
-    Every product must have a duration of exactly 15 minutes, unique start
-    timestamps and start timestamps aligned to 15-minute boundaries.
-
-    Args:
-        market_products:
-            Products as ``(start, end, only_hours)`` tuples.
-
-    Returns:
-        Index of the product start timestamps in input order.
-
-    Raises:
-        ValueError: If the list is empty or a product violates the rules.
+    Product starts must be unique and aligned to the chosen duration.
+    Mixed-resolution runs are not supported.
     """
     if not market_products:
-        raise ValueError("At least one 15-minute market product is required.")
+        raise ValueError("At least one market product is required.")
 
+    supported = {
+        pd.Timedelta(minutes=15),
+        pd.Timedelta(hours=1),
+    }
+    expected_duration = None
     starts = []
 
     for product in market_products:
-        start_time = product[0]
-        end_time = product[1]
-
         try:
-            duration = end_time - start_time
-        except TypeError as exc:
+            start = pd.Timestamp(product[0])
+            end = pd.Timestamp(product[1])
+            duration = end - start
+        except (TypeError, ValueError, IndexError) as exc:
             raise ValueError(
                 "Market products must contain valid start and end timestamps."
             ) from exc
 
-        if duration != MTU_DURATION:
+        if pd.isna(start) or pd.isna(end):
+            raise ValueError("Market-product timestamps must not be null.")
+
+        if duration not in supported:
             raise ValueError(
-                "Only 15-minute market products are supported. "
-                f"Product starting at '{start_time}' has duration "
-                f"'{duration}', expected '{MTU_DURATION}'."
+                "Only 15-minute and hourly products are supported; "
+                f"product starting at '{start}' has duration '{duration}'."
             )
 
-        timestamp = pd.Timestamp(start_time)
-
-        if pd.isna(timestamp):
-            raise ValueError("Market-product start timestamps must not be null.")
-
-        if (
-            timestamp.minute % 15 != 0
-            or timestamp.second != 0
-            or timestamp.microsecond != 0
-            or timestamp.nanosecond != 0
-        ):
+        if expected_duration is None:
+            expected_duration = duration
+        elif duration != expected_duration:
             raise ValueError(
-                "Market-product start timestamps must be aligned to "
-                "15-minute boundaries. "
-                f"Invalid timestamp: '{start_time}'."
+                "Mixed-resolution market products are not supported."
             )
 
-        starts.append(start_time)
+        aligned = (
+            start.second == 0
+            and start.microsecond == 0
+            and start.nanosecond == 0
+        )
+        if duration == pd.Timedelta(hours=1):
+            aligned = aligned and start.minute == 0
+        else:
+            aligned = aligned and start.minute % 15 == 0
+
+        if not aligned:
+            raise ValueError(
+                f"Product start '{start}' is not aligned to '{duration}'."
+            )
+
+        starts.append(product[0])
 
     snapshots = pd.Index(starts)
-
     if snapshots.has_duplicates:
         raise ValueError(
-            "Market products contain duplicate start timestamps. "
-            "This clearing implementation expects one 15-minute product "
-            "per timestamp."
+            "Market products contain duplicate start timestamps."
         )
 
     return snapshots
+
+
+def _market_mtu_hours(market_products: list[MarketProduct]) -> float:
+    """Validate the products and return their common duration in hours."""
+    _validate_market_products(market_products)
+    duration = (
+        pd.Timestamp(market_products[0][1])
+        - pd.Timestamp(market_products[0][0])
+    )
+    return float(duration / pd.Timedelta(hours=1))
+
+
+def _validate_consecutive_products(
+    market_products: list[MarketProduct],
+) -> None:
+    """Require chronological, consecutive products for storage or FBMC."""
+    starts = pd.DatetimeIndex(_validate_market_products(market_products))
+    duration = (
+        pd.Timestamp(market_products[0][1])
+        - pd.Timestamp(market_products[0][0])
+    )
+
+    if len(starts) > 1 and not ((starts[1:] - starts[:-1]) == duration).all():
+        raise ValueError(
+            "Storage and FBMC require consecutive market products "
+            "in chronological order."
+        )
+
+
+def _validate_order_product_times(
+    orders: Orderbook,
+    market_products: list[MarketProduct],
+) -> None:
+    """Ensure simple orders and block profiles reference market products."""
+    product_ends = {
+        pd.Timestamp(product[0]): pd.Timestamp(product[1])
+        for product in market_products
+    }
+
+    for order in orders:
+        bid_type = order.get("bid_type")
+
+        if bid_type == "SB":
+            start = pd.Timestamp(order["start_time"])
+            if start not in product_ends:
+                raise ValueError(
+                    f"Simple order '{order['bid_id']}' starts outside "
+                    "the market products."
+                )
+
+            end = order.get("end_time")
+            if end is not None and pd.Timestamp(end) != product_ends[start]:
+                raise ValueError(
+                    f"Simple order '{order['bid_id']}' must end at "
+                    "the end of its market product."
+                )
+
+        elif bid_type in ("BB", "LB"):
+            for timestamp in order["volume"]:
+                if pd.Timestamp(timestamp) not in product_ends:
+                    raise ValueError(
+                        f"Block order '{order['bid_id']}' contains a "
+                        f"timestamp outside the market products: {timestamp}."
+                    )
 
 
 def get_exclusive_groups(orders: Orderbook) -> dict[object, list[str]]:
@@ -778,7 +837,7 @@ def load_ntc_connections(
             if key not in ntc_data.index:
                 raise ValueError(
                     f"NTC data has no capacity row for line '{line_id}' "
-                    f"at 15-minute timestamp '{timestamp}'."
+                    f"at market-product timestamp '{timestamp}'."
                 )
 
             row = ntc_data.loc[key]
@@ -1155,7 +1214,7 @@ def _build_welfare_expression(
             welfare += (
                 -order["price"]
                 * order["volume"]
-                * MTU_DURATION_HOURS
+                * model.mtu_hours
                 * model.xs[order["bid_id"]]
             )
 
@@ -1163,7 +1222,7 @@ def _build_welfare_expression(
             welfare += sum(
                 -order["price"]
                 * volume
-                * MTU_DURATION_HOURS
+                * model.mtu_hours
                 * model.xb[order["bid_id"]]
                 for volume in order["volume"].values()
             )
@@ -1173,7 +1232,7 @@ def _build_welfare_expression(
 
             welfare += (
                 -sum(
-                    MTU_DURATION_HOURS
+                    model.mtu_hours
                     * order["cycling_cost"]
                     * model.discharge[order["bid_id"], timestamp]
                     for timestamp in model.T
@@ -1250,6 +1309,7 @@ def build_market_clearing_model(
         Pyomo ``ConcreteModel``.
     """
     model = pyo.ConcreteModel()
+    model.mtu_hours = _market_mtu_hours(market_products)
 
     func_constraints(
         model=model,
@@ -1575,8 +1635,8 @@ def _add_storage_price_optimality_conditions(
 
             # Stationarity with respect to charge[t].
             model.storage_price_optimality.add(
-                -MTU_DURATION_HOURS * price
-                - MTU_DURATION_HOURS * order["efficiency"] * soc_dual
+                -model.mtu_hours * price
+                - model.mtu_hours * order["efficiency"] * soc_dual
                 - model.storage_charge_upper_dual[bid_id, timestamp]
                 + model.storage_charge_lower_dual[bid_id, timestamp]
                 == 0.0
@@ -1584,9 +1644,9 @@ def _add_storage_price_optimality_conditions(
 
             # Stationarity with respect to discharge[t].
             model.storage_price_optimality.add(
-                MTU_DURATION_HOURS
+                model.mtu_hours
                 * (price - order["cycling_cost"])
-                + MTU_DURATION_HOURS * soc_dual
+                + model.mtu_hours * soc_dual
                 - model.storage_discharge_upper_dual[bid_id, timestamp]
                 + model.storage_discharge_lower_dual[bid_id, timestamp]
                 == 0.0
@@ -1617,7 +1677,7 @@ def _add_storage_price_optimality_conditions(
 
         cleared_surplus = (
             sum(
-                MTU_DURATION_HOURS
+                model.mtu_hours
                 * (
                     model.price[timestamp, order["node"]]
                     * (
@@ -1725,6 +1785,7 @@ def build_price_feasibility_model(
     cnec_list = list(fbmc_params.get("cnec_list", []))
 
     model = pyo.ConcreteModel()
+    model.mtu_hours = _market_mtu_hours(market_products)
     model.T = pyo.Set(initialize=snapshots, ordered=True)
     model.zones = pyo.Set(initialize=market_zone_ids, ordered=True)
     model.fbmc_zones = pyo.Set(initialize=fbmc_zone_ids, ordered=True)
@@ -1824,7 +1885,7 @@ def build_price_feasibility_model(
                 - order["price"]
             )
             * volume
-            * MTU_DURATION_HOURS
+            * model.mtu_hours
             * acceptance
             for timestamp, volume in order["volume"].items()
         )
@@ -2218,6 +2279,7 @@ def _reference_block_surplus_per_mwh(
     master_solution: dict,
     diagnostic_prices: dict[tuple, float],
     candidate_bid_ids: set[str],
+    mtu_hours: float,
 ) -> dict[str, float]:
     """
     Calculate the surplus per accepted MWh of candidate blocks.
@@ -2262,12 +2324,12 @@ def _reference_block_surplus_per_mwh(
                 - order["price"]
             )
             * volume
-            * MTU_DURATION_HOURS
+            * mtu_hours
             * acceptance
             for timestamp, volume in order["volume"].items()
         )
         accepted_energy = sum(
-            abs(volume) * MTU_DURATION_HOURS * acceptance
+            abs(volume) * mtu_hours * acceptance
             for volume in order["volume"].values()
         )
 
@@ -2353,6 +2415,7 @@ def _build_local_price_conflict(
         master_solution=master_solution,
         diagnostic_prices=diagnostic_prices,
         candidate_bid_ids=conflict_bid_ids,
+        mtu_hours=price_model.mtu_hours,
     )
 
     deeply_in_the_money = {
@@ -3459,7 +3522,7 @@ class ComplexClearingRole(MarketRole):
         Raises:
             ValueError: If a product is invalid or a snapshot is missing.
         """
-        snapshots = _validate_15_minute_market_products(market_products)
+        snapshots = _validate_market_products(market_products)
 
         if self.network is not None:
             network_snapshots = pd.Index(self.network.snapshots)
@@ -3680,6 +3743,9 @@ class ComplexClearingRole(MarketRole):
         snapshots = list(
             self._validate_market_product_snapshots(market_products)
         )
+        _validate_order_product_times(orderbook, market_products)
+        if self.flowbased_region or _storage_orders(orderbook):
+            _validate_consecutive_products(market_products)
 
         _validate_and_normalise_storage_orders(
             orders=orderbook,
@@ -3689,7 +3755,7 @@ class ComplexClearingRole(MarketRole):
         orderbook.sort(
             key=lambda order: (
                 str(order.get("start_time", snapshots[0])),
-                str(order.get("end_time", snapshots[-1] + MTU_DURATION)),
+                str(order.get("end_time", market_products[-1][1])),
                 str(order.get("only_hours", "")),
             )
         )
@@ -3710,6 +3776,10 @@ class ComplexClearingRole(MarketRole):
                 flowbased_region=self.flowbased_region,
                 zone_column=self.zone_column,
                 snapshots=snapshots,
+                mtu_duration=(
+                    pd.Timestamp(market_products[0][1])
+                    - pd.Timestamp(market_products[0][0])
+                ),
                 solver_name=self.marketconfig.param_dict.get(
                     "fbmc_solver_name"
                 ),
@@ -3962,7 +4032,7 @@ def extract_results(
     if pricing_mechanism not in ["pay_as_clear", "pay_as_bid"]:
         raise ValueError(f"Invalid pricing mechanism '{pricing_mechanism}'.")
 
-    _validate_15_minute_market_products(market_products)
+    _validate_market_products(market_products)
 
     accepted_orders: Orderbook = []
     meta = []
@@ -4044,12 +4114,12 @@ def extract_results(
             }
             
             discharged_energy = {
-                timestamp: MTU_DURATION_HOURS * discharge[timestamp]
+                timestamp: model.mtu_hours * discharge[timestamp]
                 for timestamp in model.T
             }
             cycling_cost_eur = {
                 timestamp: (
-                    MTU_DURATION_HOURS
+                    model.mtu_hours
                     * order["cycling_cost"]
                     * discharge[timestamp]
                 )
@@ -4065,7 +4135,7 @@ def extract_results(
             }
             storage_surplus_eur = {
                 timestamp: (
-                    MTU_DURATION_HOURS
+                    model.mtu_hours
                     * market_clearing_prices[order["node"]][timestamp]
                     * (discharge[timestamp] - charge[timestamp])
                     - cycling_cost_eur[timestamp]
@@ -4143,10 +4213,10 @@ def extract_results(
                     "demand_volume": -demand_volume,
                     "matched_volume": max(supply_volume, -demand_volume),
                     "demand_volume_energy": (
-                        -demand_volume * MTU_DURATION_HOURS
+                        -demand_volume * model.mtu_hours
                     ),
                     "supply_volume_energy": (
-                        supply_volume * MTU_DURATION_HOURS
+                        supply_volume * model.mtu_hours
                     ),
                     "price": clear_price,
                     "max_price": clear_price,
