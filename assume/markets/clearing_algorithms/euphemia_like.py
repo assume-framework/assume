@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: ASSUME Developers
 #
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: MIT
 
 """
 EUPHEMIA-like market clearing with NTC, FBMC, and hybrid coupling.
@@ -110,34 +110,34 @@ Conventions and units
   classify simple-order acceptance for pricing.
 """
 
+import logging
 import os
 import tempfile
-import logging
 from collections import defaultdict
-from datetime import timedelta
-from pathlib import Path
-from time import perf_counter 
 from collections.abc import Mapping
 from math import isfinite
+from pathlib import Path
+from time import perf_counter
 
 import pandas as pd
 import pyomo.environ as pyo
 import pypsa
 from mango import AgentAddress
-from pyomo.opt import OptSolver, SolverFactory, ProblemFormat
+from pyomo.opt import OptSolver, ProblemFormat, SolverFactory
 
+from assume.common.market_objects import MarketConfig, MarketProduct, Orderbook
+from assume.common.utils import get_supported_solver_pyomo
+from assume.markets.base_market import MarketRole
 from assume.markets.clearing_algorithms.fbmc_utils import (
     precompute_fbmc_parameters,
     to_clearing_input,
 )
-from assume.common.market_objects import MarketConfig, MarketProduct, Orderbook
-from assume.common.utils import get_supported_solver_pyomo
-from assume.markets.base_market import MarketRole
 
 logging.getLogger("pyomo").setLevel(logging.WARNING)
 logging.getLogger("gurobipy").setLevel(logging.WARNING)
 
 logger = logging.getLogger(__name__)
+
 
 def _log_stage_duration(
     stage_name: str,
@@ -166,7 +166,8 @@ def _log_stage_duration(
         elapsed_seconds,
     )
 
-EPS = 1e-6  
+
+EPS = 1e-6
 
 
 # Pricing classification only; not a solver feasibility tolerance.
@@ -231,6 +232,7 @@ def classify_simple_bid_acceptance(
         return "full"
     return "partial"
 
+
 def _storage_orders(orders: Orderbook) -> dict[str, dict]:
     """
     Return all Storage Orders (``bid_type == "SO"``) indexed by bid ID.
@@ -242,11 +244,7 @@ def _storage_orders(orders: Orderbook) -> dict[str, dict]:
     Returns:
         Mapping ``bid_id -> order``. Empty if the order book has no storage.
     """
-    return {
-        order["bid_id"]: order
-        for order in orders
-        if order.get("bid_type") == "SO"
-    }
+    return {order["bid_id"]: order for order in orders if order.get("bid_type") == "SO"}
 
 
 def _validate_storage_order_static(order: dict) -> None:
@@ -276,11 +274,7 @@ def _validate_storage_order_static(order: dict) -> None:
         "max_output_power",
         "cycling_cost",
     }
-    missing = [
-        field
-        for field in required_fields
-        if order.get(field) is None
-    ]
+    missing = [field for field in required_fields if order.get(field) is None]
 
     if missing:
         raise ValueError(
@@ -309,42 +303,36 @@ def _validate_storage_order_static(order: dict) -> None:
 
         if value is None:
             raise ValueError(
-                f"Storage Order '{order['bid_id']}' field '{field}' "
-                "must not be null."
+                f"Storage Order '{order['bid_id']}' field '{field}' must not be null."
             )
 
         try:
             value = float(value)
         except (TypeError, ValueError) as exc:
             raise ValueError(
-                f"Storage Order '{order['bid_id']}' field '{field}' "
-                "must be numeric."
+                f"Storage Order '{order['bid_id']}' field '{field}' must be numeric."
             ) from exc
 
         if not isfinite(value):
             raise ValueError(
-                f"Storage Order '{order['bid_id']}' field '{field}' "
-                "must be finite."
+                f"Storage Order '{order['bid_id']}' field '{field}' must be finite."
             )
 
         order[field] = value
 
     if order["starting_energy"] < 0:
         raise ValueError(
-            f"Storage Order '{order['bid_id']}' has negative "
-            "starting_energy."
+            f"Storage Order '{order['bid_id']}' has negative starting_energy."
         )
 
     if not 0.0 <= order["efficiency"] <= 1.0:
         raise ValueError(
-            f"Storage Order '{order['bid_id']}' efficiency must be in "
-            "[0, 1]."
+            f"Storage Order '{order['bid_id']}' efficiency must be in [0, 1]."
         )
 
     if order["cycling_cost"] < 0:
         raise ValueError(
-            f"Storage Order '{order['bid_id']}' cycling_cost must be "
-            "non-negative."
+            f"Storage Order '{order['bid_id']}' cycling_cost must be non-negative."
         )
 
 
@@ -541,28 +529,25 @@ def _add_storage_constraints(
                 + model.mtu_hours
                 * order["efficiency"]
                 * model.charge[bid_id, timestamp]
-                - model.mtu_hours
-                * model.discharge[bid_id, timestamp]
+                - model.mtu_hours * model.discharge[bid_id, timestamp]
             )
 
             model.storage_constraints.add(
-                model.soc[bid_id, timestamp]
-                >= order["min_energy"][timestamp]
+                model.soc[bid_id, timestamp] >= order["min_energy"][timestamp]
             )
             model.storage_constraints.add(
-                model.soc[bid_id, timestamp]
-                <= order["max_energy"][timestamp]
+                model.soc[bid_id, timestamp] <= order["max_energy"][timestamp]
             )
 
             model.storage_constraints.add(
-                model.charge[bid_id, timestamp]
-                <= order["max_input_power"][timestamp]
+                model.charge[bid_id, timestamp] <= order["max_input_power"][timestamp]
             )
             model.storage_constraints.add(
                 model.discharge[bid_id, timestamp]
                 <= order["max_output_power"][timestamp]
             )
-            
+
+
 def _validate_market_products(
     market_products: list[MarketProduct],
 ) -> pd.Index:
@@ -604,32 +589,22 @@ def _validate_market_products(
         if expected_duration is None:
             expected_duration = duration
         elif duration != expected_duration:
-            raise ValueError(
-                "Mixed-resolution market products are not supported."
-            )
+            raise ValueError("Mixed-resolution market products are not supported.")
 
-        aligned = (
-            start.second == 0
-            and start.microsecond == 0
-            and start.nanosecond == 0
-        )
+        aligned = start.second == 0 and start.microsecond == 0 and start.nanosecond == 0
         if duration == pd.Timedelta(hours=1):
             aligned = aligned and start.minute == 0
         else:
             aligned = aligned and start.minute % 15 == 0
 
         if not aligned:
-            raise ValueError(
-                f"Product start '{start}' is not aligned to '{duration}'."
-            )
+            raise ValueError(f"Product start '{start}' is not aligned to '{duration}'.")
 
         starts.append(product[0])
 
     snapshots = pd.Index(starts)
     if snapshots.has_duplicates:
-        raise ValueError(
-            "Market products contain duplicate start timestamps."
-        )
+        raise ValueError("Market products contain duplicate start timestamps.")
 
     return snapshots
 
@@ -637,10 +612,7 @@ def _validate_market_products(
 def _market_mtu_hours(market_products: list[MarketProduct]) -> float:
     """Validate the products and return their common duration in hours."""
     _validate_market_products(market_products)
-    duration = (
-        pd.Timestamp(market_products[0][1])
-        - pd.Timestamp(market_products[0][0])
-    )
+    duration = pd.Timestamp(market_products[0][1]) - pd.Timestamp(market_products[0][0])
     return float(duration / pd.Timedelta(hours=1))
 
 
@@ -649,10 +621,7 @@ def _validate_consecutive_products(
 ) -> None:
     """Require chronological, consecutive products for storage or FBMC."""
     starts = pd.DatetimeIndex(_validate_market_products(market_products))
-    duration = (
-        pd.Timestamp(market_products[0][1])
-        - pd.Timestamp(market_products[0][0])
-    )
+    duration = pd.Timestamp(market_products[0][1]) - pd.Timestamp(market_products[0][0])
 
     if len(starts) > 1 and not ((starts[1:] - starts[:-1]) == duration).all():
         raise ValueError(
@@ -723,9 +692,7 @@ def get_exclusive_groups(orders: Orderbook) -> dict[object, list[str]]:
                 groups[group_id].append(order["bid_id"])
 
     return {
-        group_id: bid_ids
-        for group_id, bid_ids in groups.items()
-        if len(bid_ids) > 1
+        group_id: bid_ids for group_id, bid_ids in groups.items() if len(bid_ids) > 1
     }
 
 
@@ -791,8 +758,7 @@ def load_ntc_connections(
 
     if missing_columns:
         raise ValueError(
-            "NTC data is missing required columns: "
-            f"{sorted(missing_columns)}"
+            f"NTC data is missing required columns: {sorted(missing_columns)}"
         )
 
     if pd.api.types.is_datetime64_any_dtype(snapshots):
@@ -910,14 +876,9 @@ def _get_order_net_position_expression(
             and order["node"] == zone
             and timestamp in order["volume"]
         ):
-            expression += (
-                order["volume"][timestamp] * model.xb[order["bid_id"]]
-            )
+            expression += order["volume"][timestamp] * model.xb[order["bid_id"]]
 
-        elif (
-            order["bid_type"] == "SO"
-            and order["node"] == zone
-        ):
+        elif order["bid_type"] == "SO" and order["node"] == zone:
             expression += (
                 model.discharge[order["bid_id"], timestamp]
                 - model.charge[order["bid_id"], timestamp]
@@ -992,17 +953,11 @@ def market_clearing_opt_constraints(
     model.ntc_lines = pyo.Set(initialize=ntc_line_ids, ordered=True)
 
     model.sBids = pyo.Set(
-        initialize=[
-            order["bid_id"]
-            for order in orders
-            if order["bid_type"] == "SB"
-        ]
+        initialize=[order["bid_id"] for order in orders if order["bid_type"] == "SB"]
     )
     model.bBids = pyo.Set(
         initialize=[
-            order["bid_id"]
-            for order in orders
-            if order["bid_type"] in ["BB", "LB"]
+            order["bid_id"] for order in orders if order["bid_type"] in ["BB", "LB"]
         ]
     )
     model.storage_bids = pyo.Set(
@@ -1074,12 +1029,8 @@ def market_clearing_opt_constraints(
             mar = 1.0
 
         bid_id = order["bid_id"]
-        model.block_mar_constraints.add(
-            model.xb[bid_id] >= mar * model.x[bid_id]
-        )
-        model.block_mar_constraints.add(
-            model.xb[bid_id] <= model.x[bid_id]
-        )
+        model.block_mar_constraints.add(model.xb[bid_id] >= mar * model.x[bid_id])
+        model.block_mar_constraints.add(model.xb[bid_id] <= model.x[bid_id])
 
     if with_linked_bids:
         model.linked_bid_constraints = pyo.ConstraintList()
@@ -1087,13 +1038,9 @@ def market_clearing_opt_constraints(
         for order in orders:
             parent_bid_id = order.get("parent_bid_id")
 
-            if (
-                order["bid_type"] in ["BB", "LB"]
-                and parent_bid_id in model.bBids
-            ):
+            if order["bid_type"] in ["BB", "LB"] and parent_bid_id in model.bBids:
                 model.linked_bid_constraints.add(
-                    model.xb[order["bid_id"]]
-                    <= model.xb[parent_bid_id]
+                    model.xb[order["bid_id"]] <= model.xb[parent_bid_id]
                 )
 
     if with_exclusive_groups:
@@ -1139,10 +1086,10 @@ def market_clearing_opt_constraints(
 
         def fb_balance_rule(model, timestamp):
             """Pyomo rule: FB net exports of all FB zones sum to zero."""
-            return sum(
-                model.net_export_fb[timestamp, zone]
-                for zone in model.fbmc_zones
-            ) == 0.0
+            return (
+                sum(model.net_export_fb[timestamp, zone] for zone in model.fbmc_zones)
+                == 0.0
+            )
 
         model.fb_balance = pyo.Constraint(model.T, rule=fb_balance_rule)
         model.fbmc_constraints = pyo.ConstraintList()
@@ -1171,9 +1118,7 @@ def market_clearing_opt_constraints(
         )
 
         fb_export = (
-            model.net_export_fb[timestamp, zone]
-            if zone in model.fbmc_zones
-            else 0.0
+            model.net_export_fb[timestamp, zone] if zone in model.fbmc_zones else 0.0
         )
 
         return model.net_position[timestamp, zone] == fb_export + ntc_export
@@ -1220,10 +1165,7 @@ def _build_welfare_expression(
 
         elif order["bid_type"] in ["BB", "LB"]:
             welfare += sum(
-                -order["price"]
-                * volume
-                * model.mtu_hours
-                * model.xb[order["bid_id"]]
+                -order["price"] * volume * model.mtu_hours * model.xb[order["bid_id"]]
                 for volume in order["volume"].values()
             )
 
@@ -1237,8 +1179,7 @@ def _build_welfare_expression(
                     * model.discharge[order["bid_id"], timestamp]
                     for timestamp in model.T
                 )
-                + order["end_of_day_value"]
-                * model.soc[order["bid_id"], last_timestamp]
+                + order["end_of_day_value"] * model.soc[order["bid_id"], last_timestamp]
             )
 
     return welfare
@@ -1259,9 +1200,7 @@ def market_clearing_opt_objective(
         orders:
             Order book.
     """
-    model.welfare = pyo.Expression(
-        expr=_build_welfare_expression(model, orders)
-    )
+    model.welfare = pyo.Expression(expr=_build_welfare_expression(model, orders))
     model.objective = pyo.Objective(
         expr=model.welfare,
         sense=pyo.maximize,
@@ -1327,7 +1266,7 @@ def build_market_clearing_model(
     return model
 
 
-def market_clearing_opt(   # TODO check if this function is still used somewhere or just a legacy artefact
+def market_clearing_opt(  # TODO check if this function is still used somewhere or just a legacy artefact
     orders: Orderbook,
     market_products: list[MarketProduct],
     with_linked_bids: bool,
@@ -1472,8 +1411,7 @@ def _collect_master_solution(model: pyo.ConcreteModel) -> dict:
         Entries that do not exist in the model are empty dictionaries.
     """
     selected_x = {
-        bid_id: int(pyo.value(model.x[bid_id]) >= 0.5)
-        for bid_id in model.bBids
+        bid_id: int(pyo.value(model.x[bid_id]) >= 0.5) for bid_id in model.bBids
     }
     simple_acceptance = {
         bid_id: min(1.0, max(0.0, float(pyo.value(model.xs[bid_id]))))
@@ -1490,21 +1428,15 @@ def _collect_master_solution(model: pyo.ConcreteModel) -> dict:
         storage_dispatch = {
             bid_id: {
                 "charge": {
-                    timestamp: float(
-                        pyo.value(model.charge[bid_id, timestamp])
-                    )
+                    timestamp: float(pyo.value(model.charge[bid_id, timestamp]))
                     for timestamp in model.T
                 },
                 "discharge": {
-                    timestamp: float(
-                        pyo.value(model.discharge[bid_id, timestamp])
-                    )
+                    timestamp: float(pyo.value(model.discharge[bid_id, timestamp]))
                     for timestamp in model.T
                 },
                 "soc": {
-                    timestamp: float(
-                        pyo.value(model.soc[bid_id, timestamp])
-                    )
+                    timestamp: float(pyo.value(model.soc[bid_id, timestamp]))
                     for timestamp in model.T
                 },
             }
@@ -1516,18 +1448,14 @@ def _collect_master_solution(model: pyo.ConcreteModel) -> dict:
 
     if hasattr(model, "ntc_flow"):
         ntc_flow = {
-            (timestamp, line_id): float(
-                pyo.value(model.ntc_flow[timestamp, line_id])
-            )
+            (timestamp, line_id): float(pyo.value(model.ntc_flow[timestamp, line_id]))
             for timestamp in model.T
             for line_id in model.ntc_lines
         }
 
     if hasattr(model, "net_export_fb"):
         fb_net_export = {
-            (timestamp, zone): float(
-                pyo.value(model.net_export_fb[timestamp, zone])
-            )
+            (timestamp, zone): float(pyo.value(model.net_export_fb[timestamp, zone]))
             for timestamp in model.T
             for zone in model.fbmc_zones
         }
@@ -1540,6 +1468,7 @@ def _collect_master_solution(model: pyo.ConcreteModel) -> dict:
         "ntc_flow": ntc_flow,
         "fb_net_export": fb_net_export,
     }
+
 
 def _add_storage_price_optimality_conditions(
     model: pyo.ConcreteModel,
@@ -1644,8 +1573,7 @@ def _add_storage_price_optimality_conditions(
 
             # Stationarity with respect to discharge[t].
             model.storage_price_optimality.add(
-                model.mtu_hours
-                * (price - order["cycling_cost"])
+                model.mtu_hours * (price - order["cycling_cost"])
                 + model.mtu_hours * soc_dual
                 - model.storage_discharge_upper_dual[bid_id, timestamp]
                 + model.storage_discharge_lower_dual[bid_id, timestamp]
@@ -1680,17 +1608,12 @@ def _add_storage_price_optimality_conditions(
                 model.mtu_hours
                 * (
                     model.price[timestamp, order["node"]]
-                    * (
-                        dispatch["discharge"][timestamp]
-                        - dispatch["charge"][timestamp]
-                    )
-                    - order["cycling_cost"]
-                    * dispatch["discharge"][timestamp]
+                    * (dispatch["discharge"][timestamp] - dispatch["charge"][timestamp])
+                    - order["cycling_cost"] * dispatch["discharge"][timestamp]
                 )
                 for timestamp in snapshots
             )
-            + order["end_of_day_value"]
-            * dispatch["soc"][last_timestamp]
+            + order["end_of_day_value"] * dispatch["soc"][last_timestamp]
         )
 
         dual_objective = (
@@ -1712,12 +1635,9 @@ def _add_storage_price_optimality_conditions(
         # Strong duality: the cleared primal storage surplus equals the
         # storage LP dual objective. EPS avoids false infeasibility from
         # master-solution floating-point tolerances.
-        model.storage_price_optimality.add(
-            cleared_surplus - dual_objective <= EPS
-        )
-        model.storage_price_optimality.add(
-            cleared_surplus - dual_objective >= -EPS
-        )
+        model.storage_price_optimality.add(cleared_surplus - dual_objective <= EPS)
+        model.storage_price_optimality.add(cleared_surplus - dual_objective >= -EPS)
+
 
 def build_price_feasibility_model(
     orders: Orderbook,
@@ -1828,7 +1748,7 @@ def build_price_feasibility_model(
 
         if volume == 0:
             continue
-        
+
         status = classify_simple_bid_acceptance(volume, acceptance)
         rejected = status == "rejected"
         full = status == "full"
@@ -1859,9 +1779,7 @@ def build_price_feasibility_model(
     # ------------------------------------------------------------------
 
     block_orders = {
-        order["bid_id"]: order
-        for order in orders
-        if order["bid_type"] in ["BB", "LB"]
+        order["bid_id"]: order for order in orders if order["bid_type"] in ["BB", "LB"]
     }
     children_by_parent: dict[str, list[str]] = defaultdict(list)
 
@@ -1880,10 +1798,7 @@ def build_price_feasibility_model(
             continue
 
         block_surplus[bid_id] = sum(
-            (
-                model.price[timestamp, order["node"]]
-                - order["price"]
-            )
+            (model.price[timestamp, order["node"]] - order["price"])
             * volume
             * model.mtu_hours
             * acceptance
@@ -1915,22 +1830,15 @@ def build_price_feasibility_model(
 
         if descendants:
             family_bid_ids = [bid_id, *descendants]
-            constraint_data = (
-                model.linked_family_surplus_constraints.add(
-                    sum(
-                        block_surplus[family_bid_id]
-                        for family_bid_id in family_bid_ids
-                    )
-                    >= -EPS
-                )
+            constraint_data = model.linked_family_surplus_constraints.add(
+                sum(block_surplus[family_bid_id] for family_bid_id in family_bid_ids)
+                >= -EPS
             )
-            model.linked_family_constraint_to_bids[constraint_data] = (
-                frozenset(family_bid_ids)
+            model.linked_family_constraint_to_bids[constraint_data] = frozenset(
+                family_bid_ids
             )
         else:
-            constraint_data = model.block_surplus_constraints.add(
-                own_surplus >= -EPS
-            )
+            constraint_data = model.block_surplus_constraints.add(own_surplus >= -EPS)
             model.block_surplus_constraint_to_bid[constraint_data] = bid_id
 
     # ------------------------------------------------------------------
@@ -2038,6 +1946,7 @@ def build_price_feasibility_model(
 
     return model
 
+
 def _price_conflict_constraint_mapping(
     price_model: pyo.ConcreteModel,
 ) -> dict:
@@ -2052,9 +1961,7 @@ def _price_conflict_constraint_mapping(
     """
     mapping = {
         constraint: frozenset([bid_id])
-        for constraint, bid_id in (
-            price_model.block_surplus_constraint_to_bid.items()
-        )
+        for constraint, bid_id in (price_model.block_surplus_constraint_to_bid.items())
     }
     mapping.update(price_model.linked_family_constraint_to_bids)
     return mapping
@@ -2116,9 +2023,7 @@ def _diagnostic_prices_without_block_surplus(
             )
 
         return {
-            (timestamp, zone): float(
-                pyo.value(price_model.price[timestamp, zone])
-            )
+            (timestamp, zone): float(pyo.value(price_model.price[timestamp, zone]))
             for timestamp in price_model.T
             for zone in price_model.zones
         }
@@ -2301,9 +2206,7 @@ def _reference_block_surplus_per_mwh(
         Dictionary ``bid_id -> surplus per MWh`` in EUR/MWh.
     """
     block_orders = {
-        order["bid_id"]: order
-        for order in orders
-        if order["bid_type"] in ["BB", "LB"]
+        order["bid_id"]: order for order in orders if order["bid_type"] in ["BB", "LB"]
     }
     surplus_per_mwh = {}
 
@@ -2319,18 +2222,14 @@ def _reference_block_surplus_per_mwh(
             continue
 
         surplus = sum(
-            (
-                diagnostic_prices[(timestamp, order["node"])]
-                - order["price"]
-            )
+            (diagnostic_prices[(timestamp, order["node"])] - order["price"])
             * volume
             * mtu_hours
             * acceptance
             for timestamp, volume in order["volume"].items()
         )
         accepted_energy = sum(
-            abs(volume) * mtu_hours * acceptance
-            for volume in order["volume"].values()
+            abs(volume) * mtu_hours * acceptance for volume in order["volume"].values()
         )
 
         if accepted_energy <= EPS:
@@ -2390,12 +2289,9 @@ def _build_local_price_conflict(
     accepted_active_ids = {
         bid_id
         for bid_id, selected in master_solution["selected_x"].items()
-        if selected == 1
-        and master_solution["block_acceptance"].get(bid_id, 0.0) > EPS
+        if selected == 1 and master_solution["block_acceptance"].get(bid_id, 0.0) > EPS
     }
-    conflict_bid_ids = set(conflict_bid_ids).intersection(
-        accepted_active_ids
-    )
+    conflict_bid_ids = set(conflict_bid_ids).intersection(accepted_active_ids)
 
     if not conflict_bid_ids:
         raise RuntimeError(
@@ -2421,8 +2317,7 @@ def _build_local_price_conflict(
     deeply_in_the_money = {
         bid_id
         for bid_id in conflict_bid_ids
-        if surplus_per_mwh.get(bid_id, float("-inf"))
-        > price_cut_delta_eur_per_mwh
+        if surplus_per_mwh.get(bid_id, float("-inf")) > price_cut_delta_eur_per_mwh
     }
 
     if deeply_in_the_money:
@@ -2450,6 +2345,7 @@ def _build_local_price_conflict(
 
     return sorted(filtered_conflict, key=str)
 
+
 def solve_master_with_price_cuts(
     master_model: pyo.ConcreteModel,
     orders: Orderbook,
@@ -2461,7 +2357,7 @@ def solve_master_with_price_cuts(
     price_cap: float,
     solver: OptSolver,
     solver_options: dict,
-    price_cut_delta_eur_per_mwh: float = 25.0, 
+    price_cut_delta_eur_per_mwh: float = 25.0,
     timing_enabled: bool = False,
 ):
     """
@@ -2499,9 +2395,7 @@ def solve_master_with_price_cuts(
     iteration = 0
 
     if price_cut_delta_eur_per_mwh < 0.0:
-        raise ValueError(
-            "price_cut_delta_eur_per_mwh must be non-negative."
-        )
+        raise ValueError("price_cut_delta_eur_per_mwh must be non-negative.")
 
     while True:
         iteration += 1
@@ -2553,9 +2447,7 @@ def solve_master_with_price_cuts(
                 options=solver_options,
             )
         except Exception as exc:
-            raise Exception(
-                f"Price-feasibility subproblem failed: {exc}"
-            ) from exc
+            raise Exception(f"Price-feasibility subproblem failed: {exc}") from exc
         finally:
             _log_stage_duration(
                 stage_name=(
@@ -2594,9 +2486,7 @@ def solve_master_with_price_cuts(
             master_solution=master_solution,
             solver=solver,
             solver_options=solver_options,
-            price_cut_delta_eur_per_mwh=(
-                price_cut_delta_eur_per_mwh
-            ),
+            price_cut_delta_eur_per_mwh=(price_cut_delta_eur_per_mwh),
         )
 
         # Defensive validation: cuts may reference only known, currently
@@ -2622,13 +2512,10 @@ def solve_master_with_price_cuts(
         )
 
         master_model.price_feasibility_cuts.add(
-            sum(
-                1 - master_model.x[bid_id]
-                for bid_id in conflict_bid_ids
-            )
-            >= 1
+            sum(1 - master_model.x[bid_id] for bid_id in conflict_bid_ids) >= 1
         )
         cuts_added += 1
+
 
 def _get_directly_fixed_prices(
     orders: Orderbook,
@@ -2656,9 +2543,7 @@ def _get_directly_fixed_prices(
         bid_id = order["bid_id"]
         acceptance = master_solution["simple_acceptance"][bid_id]
 
-        if classify_simple_bid_acceptance(
-            order["volume"], acceptance
-        ) != "partial":
+        if classify_simple_bid_acceptance(order["volume"], acceptance) != "partial":
             continue
 
         key = (
@@ -2669,10 +2554,7 @@ def _get_directly_fixed_prices(
 
         existing_price = fixed_prices.get(key)
 
-        if (
-            existing_price is not None
-            and abs(existing_price - bid_price) > EPS
-        ):
+        if existing_price is not None and abs(existing_price - bid_price) > EPS:
             raise ValueError(
                 "Inconsistent partially accepted simple bids at "
                 f"{key}: {existing_price} and {bid_price}."
@@ -2681,6 +2563,7 @@ def _get_directly_fixed_prices(
         fixed_prices[key] = bid_price
 
     return fixed_prices
+
 
 def find_price_bounds(
     orders: Orderbook,
@@ -2714,9 +2597,7 @@ def find_price_bounds(
     )
 
     all_price_keys = [
-        (product[0], zone)
-        for product in market_products
-        for zone in market_zone_ids
+        (product[0], zone) for product in market_products for zone in market_zone_ids
     ]
 
     unresolved_price_keys = []
@@ -2771,9 +2652,7 @@ def find_price_bounds(
             context="Lower-price subproblem",
         )
 
-        lower_price[(timestamp, zone)] = float(
-            pyo.value(price_variable)
-        )
+        lower_price[(timestamp, zone)] = float(pyo.value(price_variable))
 
         # Exact upper price bound.
         price_model.price_bound_objective.set_value(price_variable)
@@ -2786,9 +2665,7 @@ def find_price_bounds(
             context="Upper-price subproblem",
         )
 
-        upper_price[(timestamp, zone)] = float(
-            pyo.value(price_variable)
-        )
+        upper_price[(timestamp, zone)] = float(pyo.value(price_variable))
 
     return lower_price, upper_price
 
@@ -2828,10 +2705,7 @@ def select_midpoint_prices(
         solver=solver,
         solver_options=solver_options,
     )
-    midpoint = {
-        key: 0.5 * (lower_price[key] + upper_price[key])
-        for key in lower_price
-    }
+    midpoint = {key: 0.5 * (lower_price[key] + upper_price[key]) for key in lower_price}
 
     price_model = build_price_feasibility_model(
         orders=orders,
@@ -2846,11 +2720,7 @@ def select_midpoint_prices(
     price_model.objective.deactivate()
     price_model.midpoint_objective = pyo.Objective(
         expr=sum(
-            (
-                price_model.price[timestamp, zone]
-                - midpoint[(timestamp, zone)]
-            )
-            ** 2
+            (price_model.price[timestamp, zone] - midpoint[(timestamp, zone)]) ** 2
             for timestamp in price_model.T
             for zone in price_model.zones
         ),
@@ -2888,13 +2758,11 @@ def select_midpoint_prices(
             for zone in price_model.zones:
                 price_model.abs_deviation_constraints.add(
                     price_model.abs_deviation[timestamp, zone]
-                    >= price_model.price[timestamp, zone]
-                    - midpoint[(timestamp, zone)]
+                    >= price_model.price[timestamp, zone] - midpoint[(timestamp, zone)]
                 )
                 price_model.abs_deviation_constraints.add(
                     price_model.abs_deviation[timestamp, zone]
-                    >= midpoint[(timestamp, zone)]
-                    - price_model.price[timestamp, zone]
+                    >= midpoint[(timestamp, zone)] - price_model.price[timestamp, zone]
                 )
 
         price_model.midpoint_objective = pyo.Objective(
@@ -3056,9 +2924,7 @@ def solve_volume_flow_tiebreak(
         bid_id = order["bid_id"]
         bid_price = order["price"]
         volume = order["volume"]
-        final_price = market_clearing_prices[order["node"]][
-            order["start_time"]
-        ]
+        final_price = market_clearing_prices[order["node"]][order["start_time"]]
 
         if volume > 0:
             if final_price > bid_price + EPS:
@@ -3067,9 +2933,7 @@ def solve_volume_flow_tiebreak(
                 model.simple_price_consistency.add(model.xs[bid_id] == 0.0)
 
             if abs(bid_price - price_floor) <= EPS:
-                price_taking_terms.append(
-                    abs(volume) * (1.0 - model.xs[bid_id])
-                )
+                price_taking_terms.append(abs(volume) * (1.0 - model.xs[bid_id]))
 
         elif volume < 0:
             if final_price < bid_price - EPS:
@@ -3078,9 +2942,7 @@ def solve_volume_flow_tiebreak(
                 model.simple_price_consistency.add(model.xs[bid_id] == 0.0)
 
             if abs(bid_price - price_cap) <= EPS:
-                price_taking_terms.append(
-                    abs(volume) * (1.0 - model.xs[bid_id])
-                )
+                price_taking_terms.append(abs(volume) * (1.0 - model.xs[bid_id]))
 
         if abs(bid_price - final_price) <= EPS:
             at_money_terms.append(abs(volume) * model.xs[bid_id])
@@ -3168,6 +3030,7 @@ def solve_volume_flow_tiebreak(
     # NTC flows and FB net exports intentionally remain fixed. See docstring.
     return model
 
+
 def build_maxbex_model(
     timestamp,
     source_zone: str,
@@ -3241,25 +3104,18 @@ def build_maxbex_model(
     # -----------------------------------------------------------------
     for zone in market_zone_ids:
         if zone == source_zone:
-            model.constraints.add(
-                model.net_position[zone] == model.maxbex
-            )
+            model.constraints.add(model.net_position[zone] == model.maxbex)
         elif zone == sink_zone:
-            model.constraints.add(
-                model.net_position[zone] == -model.maxbex
-            )
+            model.constraints.add(model.net_position[zone] == -model.maxbex)
         else:
-            model.constraints.add(
-                model.net_position[zone] == 0.0
-            )
+            model.constraints.add(model.net_position[zone] == 0.0)
 
     # -----------------------------------------------------------------
     # NTC capacity constraints.
     # -----------------------------------------------------------------
     for line_id in ntc_line_ids:
         model.constraints.add(
-            model.ntc_flow[line_id]
-            <= ntc_params["capacity_up"][(timestamp, line_id)]
+            model.ntc_flow[line_id] <= ntc_params["capacity_up"][(timestamp, line_id)]
         )
         model.constraints.add(
             model.ntc_flow[line_id]
@@ -3271,16 +3127,13 @@ def build_maxbex_model(
     # -----------------------------------------------------------------
     if fbmc_zone_ids:
         model.constraints.add(
-            sum(model.net_export_fb[zone] for zone in model.fbmc_zones)
-            == 0.0
+            sum(model.net_export_fb[zone] for zone in model.fbmc_zones) == 0.0
         )
 
         for cnec in cnec_list:
             model.constraints.add(
                 sum(
-                    fbmc_params["ptdf_zonal"][
-                        (timestamp, cnec, zone)
-                    ]
+                    fbmc_params["ptdf_zonal"][(timestamp, cnec, zone)]
                     * model.net_export_fb[zone]
                     for zone in model.fbmc_zones
                 )
@@ -3301,15 +3154,9 @@ def build_maxbex_model(
             if ntc_params["to_zone"][line_id] == zone
         )
 
-        fb_export = (
-            model.net_export_fb[zone]
-            if zone in fbmc_zone_ids
-            else 0.0
-        )
+        fb_export = model.net_export_fb[zone] if zone in fbmc_zone_ids else 0.0
 
-        model.constraints.add(
-            model.net_position[zone] == fb_export + ntc_export
-        )
+        model.constraints.add(model.net_position[zone] == fb_export + ntc_export)
 
     model.objective = pyo.Objective(
         expr=model.maxbex,
@@ -3317,6 +3164,7 @@ def build_maxbex_model(
     )
 
     return model
+
 
 def calculate_maxbex(
     snapshots,
@@ -3356,10 +3204,7 @@ def calculate_maxbex(
                     solver=solver,
                     model=model,
                     solver_options=solver_options,
-                    context=(
-                        f"MaxBex {source_zone}->{sink_zone} "
-                        f"at {timestamp}"
-                    ),
+                    context=(f"MaxBex {source_zone}->{sink_zone} at {timestamp}"),
                 )
 
                 results.append(
@@ -3372,6 +3217,7 @@ def calculate_maxbex(
                 )
 
     return results
+
 
 class ComplexClearingRole(MarketRole):
     """
@@ -3408,14 +3254,16 @@ class ComplexClearingRole(MarketRole):
         super().__init__(marketconfig)
 
         self.solver_name = get_supported_solver_pyomo(
-            marketconfig.param_dict.get("solver_name", "gurobi") # changed default to gurobi
+            marketconfig.param_dict.get(
+                "solver_name", "gurobi"
+            )  # changed default to gurobi
         )
         self.solver = SolverFactory(self.solver_name)
         self.solver_options = {}
 
         if self.solver_name == "gurobi":
             self.solver_options = {
-                #"cutoff": -1.0,
+                # "cutoff": -1.0,
                 "MIPGap": 1e-9,
                 "MIPGapAbs": 1e-9,
                 "Threads": 8,
@@ -3445,22 +3293,16 @@ class ComplexClearingRole(MarketRole):
         )
 
         if self.price_cut_delta_eur_per_mwh < 0.0:
-            raise ValueError(
-                "price_cut_delta_eur_per_mwh must be non-negative."
-            )        
+            raise ValueError("price_cut_delta_eur_per_mwh must be non-negative.")
         self.zone_column = self.marketconfig.param_dict.get(
             "zones_identifier",
             "zone_id",
         )
-        self.network: pypsa.Network | None = self.marketconfig.param_dict.get(
-            "network"
-        )
+        self.network: pypsa.Network | None = self.marketconfig.param_dict.get("network")
         self.flowbased_region = list(
             self.marketconfig.param_dict.get("flowbased_region", [])
         )
-        self.ntc_connections = self.marketconfig.param_dict.get(
-            "ntc_connections"
-        )
+        self.ntc_connections = self.marketconfig.param_dict.get("ntc_connections")
 
         self.market_zone_ids = []
         self.node_to_zone = {}
@@ -3474,16 +3316,14 @@ class ComplexClearingRole(MarketRole):
 
             self.market_zone_ids = [
                 str(zone)
-                for zone in self.network.buses[self.zone_column]
-                .dropna()
-                .unique()
+                for zone in self.network.buses[self.zone_column].dropna().unique()
             ]
 
             self.node_to_zone = {
                 str(bus_id): str(zone)
-                for bus_id, zone in self.network.buses[
-                    self.zone_column
-                ].dropna().items()
+                for bus_id, zone in self.network.buses[self.zone_column]
+                .dropna()
+                .items()
             }
 
         if self.flowbased_region and self.network is None:
@@ -3492,9 +3332,7 @@ class ComplexClearingRole(MarketRole):
             )
 
         if self.flowbased_region:
-            unknown_zones = set(self.flowbased_region).difference(
-                self.market_zone_ids
-            )
+            unknown_zones = set(self.flowbased_region).difference(self.market_zone_ids)
 
             if unknown_zones:
                 raise ValueError(
@@ -3611,8 +3449,7 @@ class ComplexClearingRole(MarketRole):
                 order["bid_type"] = "SB"
             elif order["bid_type"] not in ["SB", "BB", "LB", "SO"]:
                 logger.warning(
-                    "Market '%s': invalid bid_type '%s' in order '%s'. "
-                    "Using SB.",
+                    "Market '%s': invalid bid_type '%s' in order '%s'. Using SB.",
                     market_id,
                     order["bid_type"],
                     order.get("bid_id"),
@@ -3678,9 +3515,7 @@ class ComplexClearingRole(MarketRole):
 
             if node is None:
                 order["node"] = (
-                    self.market_zone_ids[0]
-                    if self.market_zone_ids
-                    else "node0"
+                    self.market_zone_ids[0] if self.market_zone_ids else "node0"
                 )
                 logger.warning(
                     "Market '%s': order '%s' has no node. Assigned '%s'.",
@@ -3740,9 +3575,7 @@ class ComplexClearingRole(MarketRole):
         if len(orderbook) == 0:
             return [], [], [], {}
 
-        snapshots = list(
-            self._validate_market_product_snapshots(market_products)
-        )
+        snapshots = list(self._validate_market_product_snapshots(market_products))
         _validate_order_product_times(orderbook, market_products)
         if self.flowbased_region or _storage_orders(orderbook):
             _validate_consecutive_products(market_products)
@@ -3780,9 +3613,7 @@ class ComplexClearingRole(MarketRole):
                     pd.Timestamp(market_products[0][1])
                     - pd.Timestamp(market_products[0][0])
                 ),
-                solver_name=self.marketconfig.param_dict.get(
-                    "fbmc_solver_name"
-                ),
+                solver_name=self.marketconfig.param_dict.get("fbmc_solver_name"),
                 **self.marketconfig.param_dict.get("fbmc_kwargs", {}),
             )
 
@@ -3828,7 +3659,7 @@ class ComplexClearingRole(MarketRole):
                 solver=self.solver,
                 solver_options=self.solver_options,
             )
-            
+
         child_orders = []
 
         for order in orderbook:
@@ -3841,11 +3672,7 @@ class ComplexClearingRole(MarketRole):
                 continue
 
             parent_bid = next(
-                (
-                    bid
-                    for bid in orderbook
-                    if bid["bid_id"] == parent_bid_id
-                ),
+                (bid for bid in orderbook if bid["bid_id"] == parent_bid_id),
                 None,
             )
 
@@ -3925,7 +3752,7 @@ class ComplexClearingRole(MarketRole):
             start_time=midpoint_price_start,
             enabled=self.log_performance,
         )
-        
+
         volume_flow_tiebreak_start = perf_counter()
 
         final_model = solve_volume_flow_tiebreak(
@@ -4038,12 +3865,10 @@ def extract_results(
     meta = []
 
     supply_volume_dict = {
-        zone: {timestamp: 0.0 for timestamp in model.T}
-        for zone in model.zones
+        zone: {timestamp: 0.0 for timestamp in model.T} for zone in model.zones
     }
     demand_volume_dict = {
-        zone: {timestamp: 0.0 for timestamp in model.T}
-        for zone in model.zones
+        zone: {timestamp: 0.0 for timestamp in model.T} for zone in model.zones
     }
 
     for order in orders:
@@ -4053,20 +3878,20 @@ def extract_results(
             order["accepted_volume"] = acceptance * order["volume"]
 
             if pricing_mechanism == "pay_as_clear":
-                order["accepted_price"] = market_clearing_prices[
-                    order["node"]
-                ][order["start_time"]]
+                order["accepted_price"] = market_clearing_prices[order["node"]][
+                    order["start_time"]
+                ]
             else:
                 order["accepted_price"] = order["price"]
 
             if order["accepted_volume"] > 0:
-                supply_volume_dict[order["node"]][
-                    order["start_time"]
-                ] += order["accepted_volume"]
+                supply_volume_dict[order["node"]][order["start_time"]] += order[
+                    "accepted_volume"
+                ]
             else:
-                demand_volume_dict[order["node"]][
-                    order["start_time"]
-                ] += order["accepted_volume"]
+                demand_volume_dict[order["node"]][order["start_time"]] += order[
+                    "accepted_volume"
+                ]
 
         elif order["bid_type"] in ["BB", "LB"]:
             acceptance = pyo.value(model.xb[order["bid_id"]])
@@ -4076,52 +3901,44 @@ def extract_results(
                 order["accepted_volume"][timestamp] = acceptance * volume
 
                 if pricing_mechanism == "pay_as_clear":
-                    order["accepted_price"][timestamp] = (
-                        market_clearing_prices[order["node"]][timestamp]
-                    )
+                    order["accepted_price"][timestamp] = market_clearing_prices[
+                        order["node"]
+                    ][timestamp]
                 else:
                     order["accepted_price"][timestamp] = order["price"]
 
                 if order["accepted_volume"][timestamp] > 0:
-                    supply_volume_dict[order["node"]][timestamp] += (
-                        order["accepted_volume"][timestamp]
-                    )
+                    supply_volume_dict[order["node"]][timestamp] += order[
+                        "accepted_volume"
+                    ][timestamp]
                 else:
-                    demand_volume_dict[order["node"]][timestamp] += (
-                        order["accepted_volume"][timestamp]
-                    )
+                    demand_volume_dict[order["node"]][timestamp] += order[
+                        "accepted_volume"
+                    ][timestamp]
 
         elif order["bid_type"] == "SO":
             last_timestamp = list(model.T)[-1]
 
             charge = {
-                timestamp: float(
-                    pyo.value(model.charge[order["bid_id"], timestamp])
-                )
+                timestamp: float(pyo.value(model.charge[order["bid_id"], timestamp]))
                 for timestamp in model.T
             }
             discharge = {
-                timestamp: float(
-                    pyo.value(model.discharge[order["bid_id"], timestamp])
-                )
+                timestamp: float(pyo.value(model.discharge[order["bid_id"], timestamp]))
                 for timestamp in model.T
             }
             soc = {
-                timestamp: float(
-                    pyo.value(model.soc[order["bid_id"], timestamp])
-                )
+                timestamp: float(pyo.value(model.soc[order["bid_id"], timestamp]))
                 for timestamp in model.T
             }
-            
+
             discharged_energy = {
                 timestamp: model.mtu_hours * discharge[timestamp]
                 for timestamp in model.T
             }
             cycling_cost_eur = {
                 timestamp: (
-                    model.mtu_hours
-                    * order["cycling_cost"]
-                    * discharge[timestamp]
+                    model.mtu_hours * order["cycling_cost"] * discharge[timestamp]
                 )
                 for timestamp in model.T
             }
@@ -4153,28 +3970,18 @@ def extract_results(
             order["storage_surplus_eur"] = storage_surplus_eur
             order["total_discharged_energy"] = sum(discharged_energy.values())
             order["total_cycling_cost_eur"] = sum(cycling_cost_eur.values())
-            order["total_terminal_value_eur"] = sum(
-                terminal_value_eur.values()
-            )
-            order["total_storage_surplus_eur"] = sum(
-                storage_surplus_eur.values()
-            )
+            order["total_terminal_value_eur"] = sum(terminal_value_eur.values())
+            order["total_storage_surplus_eur"] = sum(storage_surplus_eur.values())
 
             order["accepted_volume"] = {
                 timestamp: discharge[timestamp] - charge[timestamp]
                 for timestamp in model.T
             }
-            order["accepted_price"] = market_clearing_prices[
-                order["node"]
-            ].copy()
+            order["accepted_price"] = market_clearing_prices[order["node"]].copy()
 
             for timestamp in model.T:
-                supply_volume_dict[order["node"]][timestamp] += (
-                    discharge[timestamp]
-                )
-                demand_volume_dict[order["node"]][timestamp] -= (
-                    charge[timestamp]
-                )
+                supply_volume_dict[order["node"]][timestamp] += discharge[timestamp]
+                demand_volume_dict[order["node"]][timestamp] -= charge[timestamp]
 
             accepted_orders.append(order)
             continue
@@ -4190,14 +3997,8 @@ def extract_results(
             order["accepted_price"] = 0.0
 
         elif order["bid_type"] in ["BB", "LB"]:
-            order["accepted_volume"] = {
-                timestamp: 0.0
-                for timestamp in order["volume"]
-            }
-            order["accepted_price"] = {
-                timestamp: 0.0
-                for timestamp in order["volume"]
-            }
+            order["accepted_volume"] = {timestamp: 0.0 for timestamp in order["volume"]}
+            order["accepted_price"] = {timestamp: 0.0 for timestamp in order["volume"]}
 
     for zone in market_clearing_prices:
         for product in market_products:
@@ -4212,12 +4013,8 @@ def extract_results(
                     "supply_volume": supply_volume,
                     "demand_volume": -demand_volume,
                     "matched_volume": max(supply_volume, -demand_volume),
-                    "demand_volume_energy": (
-                        -demand_volume * model.mtu_hours
-                    ),
-                    "supply_volume_energy": (
-                        supply_volume * model.mtu_hours
-                    ),
+                    "demand_volume_energy": (-demand_volume * model.mtu_hours),
+                    "supply_volume_energy": (supply_volume * model.mtu_hours),
                     "price": clear_price,
                     "max_price": clear_price,
                     "min_price": clear_price,
@@ -4238,9 +4035,7 @@ def extract_results(
 
         if hasattr(model, "ntc_flow"):
             ntc_flows = {
-                (timestamp, line_id): pyo.value(
-                    model.ntc_flow[timestamp, line_id]
-                )
+                (timestamp, line_id): pyo.value(model.ntc_flow[timestamp, line_id])
                 for timestamp in model.T
                 for line_id in model.ntc_lines
             }
@@ -4257,9 +4052,7 @@ def extract_results(
 
         if hasattr(model, "net_export_fb"):
             fb_net_exports = {
-                (timestamp, zone): pyo.value(
-                    model.net_export_fb[timestamp, zone]
-                )
+                (timestamp, zone): pyo.value(model.net_export_fb[timestamp, zone])
                 for timestamp in model.T
                 for zone in model.fbmc_zones
             }
@@ -4275,9 +4068,7 @@ def extract_results(
             )
 
         net_positions = {
-            (timestamp, zone): pyo.value(
-                model.net_position[timestamp, zone]
-            )
+            (timestamp, zone): pyo.value(model.net_position[timestamp, zone])
             for timestamp in model.T
             for zone in model.zones
         }
@@ -4301,9 +4092,7 @@ def extract_results(
                 for cnec in model.cnecs:
                     fb_flow = sum(
                         float(ptdf.at[cnec, zone])
-                        * pyo.value(
-                            model.net_export_fb[timestamp, zone]
-                        )
+                        * pyo.value(model.net_export_fb[timestamp, zone])
                         for zone in fb_zones
                     )
                     ram = float(ram_values.at[cnec])
@@ -4324,11 +4113,7 @@ def extract_results(
                             "fb_flow": fb_flow,
                             "slack": slack,
                             "binding": abs(slack) <= EPS,
-                            "utilization": (
-                                fb_flow / ram
-                                if abs(ram) > EPS
-                                else None
-                            ),
+                            "utilization": (fb_flow / ram if abs(ram) > EPS else None),
                         }
                     )
 

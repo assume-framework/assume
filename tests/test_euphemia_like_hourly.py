@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: ASSUME Developers
+#
+# SPDX-License-Identifier: MIT
+
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 

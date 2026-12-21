@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: ASSUME Developers
 #
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: MIT
 
 """
 Utilities for pre-computing Flow-Based Market Coupling (FBMC) parameters.
@@ -33,21 +33,20 @@ generator marginal costs are EUR/MWh and generator dispatch is MW.
 from __future__ import annotations
 
 import logging
+from collections.abc import Hashable
 from datetime import timedelta
 from pathlib import Path
-from typing import Hashable
 
-import xarray as xr
 import numpy as np
 import pandas as pd
 import pypsa
+import xarray as xr
 
 from assume.common.grid_utils import get_supported_solver_linopy
 
 logger = logging.getLogger(__name__)
 
 BASECASE_CONTINGENCY = "__basecase__"
-
 
 
 # ---------------------------------------------------------------------------
@@ -76,8 +75,7 @@ def _validate_network(
 
     if zone_column not in network.buses.columns:
         raise ValueError(
-            f"network.buses must contain the bidding-zone column "
-            f"'{zone_column}'."
+            f"network.buses must contain the bidding-zone column '{zone_column}'."
         )
 
     required_line_columns = {"bus0", "bus1", "x", "s_nom"}
@@ -85,8 +83,7 @@ def _validate_network(
 
     if missing_line_columns:
         raise ValueError(
-            "network.lines is missing required columns: "
-            f"{sorted(missing_line_columns)}"
+            f"network.lines is missing required columns: {sorted(missing_line_columns)}"
         )
 
     if (network.lines["s_nom"] <= 0).any():
@@ -124,8 +121,7 @@ def _validate_network(
 
     if unknown_generator_buses:
         raise ValueError(
-            "Some generators refer to unknown buses: "
-            f"{sorted(unknown_generator_buses)}"
+            f"Some generators refer to unknown buses: {sorted(unknown_generator_buses)}"
         )
 
     if not network.loads.empty:
@@ -133,8 +129,7 @@ def _validate_network(
 
         if unknown_load_buses:
             raise ValueError(
-                "Some loads refer to unknown buses: "
-                f"{sorted(unknown_load_buses)}"
+                f"Some loads refer to unknown buses: {sorted(unknown_load_buses)}"
             )
 
 
@@ -155,9 +150,7 @@ def _validate_snapshots(
     try:
         timestamps = pd.DatetimeIndex(snapshots)
     except (TypeError, ValueError) as exc:
-        raise ValueError(
-            "FBMC snapshots must be valid datetime timestamps."
-        ) from exc
+        raise ValueError("FBMC snapshots must be valid datetime timestamps.") from exc
 
     if timestamps.empty:
         raise ValueError("At least one FBMC snapshot is required.")
@@ -331,9 +324,7 @@ def _generator_availability_profile(
         result = dynamic_availability.fillna(result)
 
     if (result < 0.0).any().any() or (result > 1.0).any().any():
-        raise ValueError(
-            "Generator p_max_pu values must be between zero and one."
-        )
+        raise ValueError("Generator p_max_pu values must be between zero and one.")
 
     return result
 
@@ -352,9 +343,7 @@ def _calculate_nodal_injections(
     )
 
     for bus in network.buses.index:
-        generator_ids = network.generators.index[
-            network.generators["bus"] == bus
-        ]
+        generator_ids = network.generators.index[network.generators["bus"] == bus]
         load_ids = network.loads.index[network.loads["bus"] == bus]
 
         generation = dispatch.reindex(
@@ -458,16 +447,14 @@ def _make_n1_extra_functionality(
 
         slack = m.add_variables(
             lower=0.0,
-            coords=[pd.Index(snapshots, name="snapshot"),
-                    pd.RangeIndex(len(pairs), name="n1")],
+            coords=[
+                pd.Index(snapshots, name="snapshot"),
+                pd.RangeIndex(len(pairs), name="n1"),
+            ],
             name="n1_slack",
         )
-        m.add_constraints(
-            post_contingency_flow - slack <= limit, name="n1_upper"
-        )
-        m.add_constraints(
-            post_contingency_flow + slack >= -limit, name="n1_lower"
-        )
+        m.add_constraints(post_contingency_flow - slack <= limit, name="n1_upper")
+        m.add_constraints(post_contingency_flow + slack >= -limit, name="n1_lower")
         m.objective = m.objective + slack_penalty * slack.sum()
 
     return extra_functionality
@@ -597,8 +584,7 @@ def solve_d2_base_case(
         max_slack = float(slack_values.max())
         if max_slack > 1e-6:
             logger.warning(
-                "D-2 N-1 security could not be fully met; maximum slack "
-                "is %.3f MW.",
+                "D-2 N-1 security could not be fully met; maximum slack is %.3f MW.",
                 max_slack,
             )
 
@@ -631,8 +617,7 @@ def calculate_nodal_ptdf(network: pypsa.Network) -> pd.DataFrame:
 
     if len(n.sub_networks.index) != 1:
         raise ValueError(
-            "This FBMC implementation currently requires one connected "
-            "AC network."
+            "This FBMC implementation currently requires one connected AC network."
         )
 
     subnetwork = n.sub_networks["obj"].iloc[0]
@@ -764,12 +749,7 @@ def _renewable_mask(generators: pd.DataFrame) -> pd.Series:
     if metadata_column is None:
         return pd.Series(False, index=generators.index)
 
-    technology = (
-        generators[metadata_column]
-        .fillna("")
-        .astype(str)
-        .str.lower()
-    )
+    technology = generators[metadata_column].fillna("").astype(str).str.lower()
 
     return technology.str.contains(
         "wind|solar|photovoltaic|pv|renewable|run.of.river",
@@ -788,9 +768,7 @@ def _flat_gen_buses(
     """
     renewable = _renewable_mask(network.generators)
 
-    conventional_buses = pd.Index(
-        network.generators.loc[~renewable, "bus"].unique()
-    )
+    conventional_buses = pd.Index(network.generators.loc[~renewable, "bus"].unique())
 
     selected_buses = zone_buses.intersection(conventional_buses)
 
@@ -830,8 +808,7 @@ def create_gsk(
 
     if strategy not in valid_strategies:
         raise ValueError(
-            f"Unknown GSK strategy '{strategy}'. "
-            f"Use one of: {sorted(valid_strategies)}"
+            f"Unknown GSK strategy '{strategy}'. Use one of: {sorted(valid_strategies)}"
         )
 
     if strategy in {"pmax_remaining", "dispatch_prop"}:
@@ -852,9 +829,7 @@ def create_gsk(
     renewable = _renewable_mask(network.generators)
 
     for zone in zones:
-        zone_buses = network.buses.index[
-            network.buses[zone_column] == zone
-        ]
+        zone_buses = network.buses.index[network.buses[zone_column] == zone]
 
         if strategy == "flat_node":
             weights = pd.Series(
@@ -911,14 +886,16 @@ def create_gsk(
                     ).clip(lower=0.0)
 
                 else:
-                    generator_weights = base_case["dispatch"].loc[
-                        snapshot,
-                        zone_generators.index,
-                    ].clip(lower=0.0)
+                    generator_weights = (
+                        base_case["dispatch"]
+                        .loc[
+                            snapshot,
+                            zone_generators.index,
+                        ]
+                        .clip(lower=0.0)
+                    )
 
-                bus_weights = generator_weights.groupby(
-                    zone_generators["bus"]
-                ).sum()
+                bus_weights = generator_weights.groupby(zone_generators["bus"]).sum()
 
                 bus_weights = bus_weights.reindex(
                     zone_buses,
@@ -988,8 +965,7 @@ def create_zonal_ptdf(
 
     if not missing_buses.empty:
         raise ValueError(
-            "The GSK does not contain all PTDF buses: "
-            f"{list(missing_buses)}"
+            f"The GSK does not contain all PTDF buses: {list(missing_buses)}"
         )
 
     return nodal_ptdf.dot(gsk.reindex(nodal_ptdf.columns))
@@ -1012,8 +988,7 @@ def create_zone_to_zone_ptdf(
                 continue
 
             result[(importing_zone, exporting_zone)] = (
-                zonal_ptdf[importing_zone]
-                - zonal_ptdf[exporting_zone]
+                zonal_ptdf[importing_zone] - zonal_ptdf[exporting_zone]
             )
 
     return pd.DataFrame(result, index=zonal_ptdf.index)
@@ -1084,9 +1059,7 @@ def select_cnes(
 
         cross_border = bus0_zone != bus1_zone
 
-        selected_cross_border = network.lines.index[
-            cross_border & both_in_fb_region
-        ]
+        selected_cross_border = network.lines.index[cross_border & both_in_fb_region]
 
         selected = selected.union(selected_cross_border)
 
@@ -1142,9 +1115,7 @@ def create_cnecs(
 
             constraint_ids.append(cnec_id)
 
-            ptdf_rows.append(
-                sign * base_ptdf.reindex(network.buses.index).to_numpy()
-            )
+            ptdf_rows.append(sign * base_ptdf.reindex(network.buses.index).to_numpy())
 
             info_rows.append(
                 {
@@ -1183,8 +1154,7 @@ def create_cnecs(
                 continue
 
             contingency_ptdf = (
-                nodal_ptdf.loc[cne]
-                + lodf_factor * nodal_ptdf.loc[outage]
+                nodal_ptdf.loc[cne] + lodf_factor * nodal_ptdf.loc[outage]
             )
 
             add_directional_rows(
@@ -1381,10 +1351,10 @@ def calculate_direct_ram(
 
 def precompute_fbmc_parameters(
     network: pypsa.Network,
-    alpha: float = 0.10, # default 0.05
+    alpha: float = 0.10,  # default 0.05
     frm: float = 0.20,  # default 0.10
-    min_ram: float = 0.1, # default 0.10
-    lodf_sensitivity: float = 0.50, # default 0.10
+    min_ram: float = 0.1,  # default 0.10
+    lodf_sensitivity: float = 0.50,  # default 0.10
     gsk_cne_strategy: str = "pnom",
     gsk_market_strategy: str = "pnom",
     include_cross_border_lines: bool = True,
@@ -1471,14 +1441,11 @@ def precompute_fbmc_parameters(
 
     if not unknown_fb_zones.empty:
         raise ValueError(
-            "flowbased_region contains unknown zones: "
-            f"{list(unknown_fb_zones)}"
+            f"flowbased_region contains unknown zones: {list(unknown_fb_zones)}"
         )
 
     if len(fb_zones) < 2:
-        raise ValueError(
-            "flowbased_region must contain at least two bidding zones."
-        )
+        raise ValueError("flowbased_region must contain at least two bidding zones.")
 
     # 1. Initial D-2 base case. This is needed for dynamic GSK strategies.
     initial_base_case = solve_d2_base_case(
@@ -1526,8 +1493,7 @@ def precompute_fbmc_parameters(
 
     if cnes.empty:
         raise RuntimeError(
-            "No CNEs were selected. Lower alpha or enable "
-            "include_cross_border_lines."
+            "No CNEs were selected. Lower alpha or enable include_cross_border_lines."
         )
 
     logger.info(
@@ -1587,12 +1553,10 @@ def precompute_fbmc_parameters(
         fill_value=0.0,
     )
 
-    fb_reference_net_positions, fb_reference_np_available = (
-        _fb_reference_net_positions(
-            zonal_net_positions=d2_zonal_net_positions,
-            market_zones=market_zones,
-            flowbased_region=fb_zones,
-        )
+    fb_reference_net_positions, fb_reference_np_available = _fb_reference_net_positions(
+        zonal_net_positions=d2_zonal_net_positions,
+        market_zones=market_zones,
+        flowbased_region=fb_zones,
     )
 
     if not fb_reference_np_available:
@@ -1701,14 +1665,10 @@ def to_clearing_input(fbmc_parameters: dict) -> dict:
         ptdf = fbmc_parameters["zonal_ptdf"][snapshot]
 
         for cnec in fbmc_parameters["cnecs"]:
-            ram[(snapshot, cnec)] = float(
-                fbmc_parameters["ram"].at[snapshot, cnec]
-            )
+            ram[(snapshot, cnec)] = float(fbmc_parameters["ram"].at[snapshot, cnec])
 
             for fb_zone in fbmc_parameters["flowbased_region"]:
-                ptdf_zonal[(snapshot, cnec, fb_zone)] = float(
-                    ptdf.at[cnec, fb_zone]
-                )
+                ptdf_zonal[(snapshot, cnec, fb_zone)] = float(ptdf.at[cnec, fb_zone])
 
     return {
         "market_zone_ids": list(fbmc_parameters["market_zones"]),
