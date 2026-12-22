@@ -234,6 +234,14 @@ def build_model(data: dict, representation: str) -> pyo.ConcreteModel:
         m.I, m.T, rule=lambda m, i, t: m.soc[i, t] <= m.soc_max[i]
     )
 
+    # closed-loop storage: force the storage back to its initial SoC by the
+    # end of the horizon -- same guard as bilevel_grid_fee_kkt.py's
+    # soc_terminal, and for the same reason: with c_ch == c_dis == 0, the
+    # objective below is otherwise indifferent to leftover SoC.
+    m.soc_terminal = pyo.Constraint(
+        m.I, rule=lambda m, i: m.soc[i, time_steps[-1]] == m.soc_init[i]
+    )
+
     if representation == "nodal":
         m.L = pyo.Set(initialize=list(lines.index))
         bus0 = lines["bus0"].to_dict()
@@ -279,7 +287,19 @@ def build_model(data: dict, representation: str) -> pyo.ConcreteModel:
             for i in m.I
             for t in m.T
         )
-        return gen_cost + sto_cost
+        # tiny tie-breaking penalty on raw charge/discharge throughput: with
+        # c_ch == c_dis == 0, the LP is otherwise indifferent to simultaneous
+        # charging and discharging by the same amount (net zero effect on
+        # the balance, zero cost either way) -- a genuine degenerate ray,
+        # not just a solver quirk. 1e-6 EUR/MWh is ~9 orders of magnitude
+        # below real marginal costs here, so it never changes which
+        # solution is truly cheapest, only which of several equally-cheap
+        # ones gets picked; it also keeps the model a pure LP (so m.dual
+        # stays valid), unlike a Big-M/binary exclusivity constraint would.
+        cycle_penalty = 1e-6 * sum(
+            m.q_ch[i, t] + m.q_dis[i, t] for i in m.I for t in m.T
+        )
+        return gen_cost + sto_cost + cycle_penalty
 
     m.obj = pyo.Objective(rule=obj_rule, sense=pyo.minimize)
 

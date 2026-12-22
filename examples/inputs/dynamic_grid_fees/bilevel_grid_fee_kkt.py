@@ -259,6 +259,10 @@ def build_bilevel_model(
     # constraint below) -- no zone index, see module docstring.
     m.lam = pyo.Var(m.T, within=pyo.Reals)
     m.nu = pyo.Var(m.I, m.T, within=pyo.Reals)
+    # dual of the terminal SoC constraint below (soc_terminal) -- an
+    # equality, like soc_dynamics' own nu, so no Big-M/complementary
+    # slackness is needed for it either.
+    m.nu_term = pyo.Var(m.I, within=pyo.Reals)
     m.mu_gen_ub = pyo.Var(m.N, m.T, within=pyo.NonNegativeReals)
     m.mu_gen_lb = pyo.Var(m.N, m.T, within=pyo.NonNegativeReals)
     m.mu_ch_ub = pyo.Var(m.I, m.T, within=pyo.NonNegativeReals)
@@ -278,6 +282,15 @@ def build_bilevel_model(
     m.z_soc_ub = pyo.Var(m.I, m.T, within=pyo.Binary)
     m.z_soc_lb = pyo.Var(m.I, m.T, within=pyo.Binary)
 
+    # binary for the no-simultaneous-charge/discharge Big-M below -- a pure
+    # tie-breaking device (like the CS binaries above), not a genuine
+    # optimality condition of the handwritten lower-level LP: the LP's own
+    # optimum never *needs* both > 0 at once (c_ch == c_dis == 0 makes it
+    # merely *not punished*), so restricting to z_cycle's exclusive vertices
+    # only rules out spurious degenerate alternates, it doesn't change the
+    # optimal value or require its own dual/stationarity term.
+    m.z_cycle = pyo.Var(m.I, m.T, within=pyo.Binary)
+
     # ================= lower-level primal feasibility =================
     m.gen_ub = pyo.Constraint(m.N, m.T, rule=lambda m, n, t: m.q[n, t] <= m.p_max[n, t])
     m.ch_ub = pyo.Constraint(
@@ -285,6 +298,14 @@ def build_bilevel_model(
     )
     m.dis_ub = pyo.Constraint(
         m.I, m.T, rule=lambda m, i, t: m.q_dis[i, t] <= m.P_dis_max[i]
+    )
+    m.no_simultaneous_ch = pyo.Constraint(
+        m.I, m.T, rule=lambda m, i, t: m.q_ch[i, t] <= m.P_ch_max[i] * m.z_cycle[i, t]
+    )
+    m.no_simultaneous_dis = pyo.Constraint(
+        m.I,
+        m.T,
+        rule=lambda m, i, t: m.q_dis[i, t] <= m.P_dis_max[i] * (1 - m.z_cycle[i, t]),
     )
     m.soc_ub_c = pyo.Constraint(
         m.I, m.T, rule=lambda m, i, t: m.soc[i, t] <= m.soc_max[i]
@@ -302,6 +323,16 @@ def build_bilevel_model(
         )
 
     m.soc_dynamics = pyo.Constraint(m.I, m.T, rule=soc_rule)
+
+    # closed-loop storage: force the storage back to its initial SoC by the
+    # end of the horizon. Without this, the objective (redispatch cost
+    # only, with c_ch == c_dis == 0) is indifferent to leftover SoC or to
+    # wasteful simultaneous charge/discharge -- any trajectory hitting the
+    # same minimal redispatch cost is an equally valid optimum, so the
+    # solver has no reason to pick one that empties the storage again.
+    m.soc_terminal = pyo.Constraint(
+        m.I, rule=lambda m, i: m.soc[i, time_steps[-1]] == m.soc_init[i]
+    )
 
     def lower_balance_rule(m, t):
         gen = sum(m.q[n, t] for n in m.N)
@@ -350,6 +381,9 @@ def build_bilevel_model(
         term = m.mu_soc_ub[i, t] - m.mu_soc_lb[i, t] - m.nu[i, t]
         if t_idx < len(time_steps) - 1:
             term = term + m.nu[i, time_steps[t_idx + 1]]
+        else:
+            # soc[i, t_last] also appears in soc_terminal (dual nu_term)
+            term = term + m.nu_term[i]
         return term == 0
 
     m.stat_soc = pyo.Constraint(m.I, m.T, rule=stat_soc_rule)
@@ -501,21 +535,21 @@ def build_bilevel_model(
     # comparing `t != 1` always evaluates True (a Timestamp is never equal to
     # a bare int) and zeroed gamma out everywhere. Compare against the real
     # Timestamps at those positions instead.
-    # congested_hours = {time_steps[1], time_steps[3]}
-    # m.gamma_dis_nonzero = pyo.Constraint(
-    #    m.K,
-    #    m.T,
-    #    rule=lambda m, k, t: pyo.Constraint.Skip
-    #    if t in congested_hours
-    #    else m.gamma_dis[k, t] == 0,
-    # )
-    # m.gamma_ch_nonzero = pyo.Constraint(
-    #    m.K,
-    #    m.T,
-    #    rule=lambda m, k, t: pyo.Constraint.Skip
-    #    if t in congested_hours
-    #    else m.gamma_ch[k, t] == 0,
-    # )
+    congested_hours = {time_steps[1], time_steps[3]}
+    m.gamma_dis_nonzero = pyo.Constraint(
+        m.K,
+        m.T,
+        rule=lambda m, k, t: (
+            pyo.Constraint.Skip if t in congested_hours else m.gamma_dis[k, t] == 0
+        ),
+    )
+    m.gamma_ch_nonzero = pyo.Constraint(
+        m.K,
+        m.T,
+        rule=lambda m, k, t: (
+            pyo.Constraint.Skip if t in congested_hours else m.gamma_ch[k, t] == 0
+        ),
+    )
 
     # m.flow_def = pyo.Constraint(m.L, m.T, rule=flow_def_rule)
 
@@ -590,11 +624,15 @@ def build_bilevel_model(
         # objective (redispatch cost only).
         # system_payments = sum(m.lam[t] * m.d_total[t] for t in m.T)
         # system_payments = sum(m.system_payments[t] for t in m.T)
-        return sum(
-            (m.lam[t] - m.c[n]) * m.dq_down[n, t] + (-m.lam[t] + m.c[n]) * m.dq_up[n, t]
-            for n in m.N
-            for t in m.T
-        )
+
+        # bilinear system payment and redispatch costs simplified to only have engpassrent in it
+        # return sum(
+        #    (m.lam[t] - m.c[n]) * m.dq_down[n, t] + (-m.lam[t] + m.c[n]) * m.dq_up[n, t]
+        #    for n in m.N
+        #    for t in m.T
+        # )
+
+        return sum(m.redispatch_cost[t] for t in m.T)  # + fee_flow + fee_magnitude
 
     m.obj = pyo.Objective(rule=obj_rule, sense=pyo.minimize)
 
