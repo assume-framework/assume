@@ -40,28 +40,56 @@ index = pd.date_range(
 areas = scenarios[run]["areas"].split(",")
 areas = [area.strip() for area in areas if area.strip()]
 
-# import pypsa network and check bus names and if the correct zones_identifier (e.g. 'zone_id') is present in n.buses
-pypsa_network_path = config.get("network_path")
-zones_identifier = config.get("zones_identifier", "zone_id")
-n = pypsa.Network(pypsa_network_path)
-acbuses = {'LUAC':'LU', 'DEAC':'DE', 'FRAC':'FR', 'ATAC':'AT', 'BEAC':'BE', 'HRAC':'HR', 'CZAC':'CZ', 'HUAC':'HU', 'NLAC':'NL', 'PLAC':'PL', 'ROAC':'RO', 'SKAC':'SK', 'SIAC':'SI'}
-n.buses.rename(acbuses, inplace=True)
-n.lines.loc[:, 'bus0'] = n.lines.loc[:, 'bus0'].replace(acbuses)
-n.lines.loc[:, 'bus1'] = n.lines.loc[:, 'bus1'].replace(acbuses)
-n.export_to_netcdf(pypsa_network_path)
-n = pypsa.Network(pypsa_network_path)  # reload network after renaming buses
-if zones_identifier not in n.buses.columns:
-    # warn
-    log.warning(f"zones_identifier '{zones_identifier}' not found in pypsa network buses. Available columns: {n.buses.columns}")
-# check if the area names correspond to the bus names in the pypsa network
-bus_names = n.buses.index
-if not all(area in bus_names for area in areas):
-    missing_areas = [area for area in areas if area not in bus_names]
-    log.warning(f"The following areas are not found in the pypsa network buses: {missing_areas}. Available bus names: {bus_names}")
+# # import pypsa network and check bus names and if the correct zones_identifier (e.g. 'zone_id') is present in n.buses
+# pypsa_network_path = config.get("network_path")
+# zones_identifier = config.get("zones_identifier", "zone_id")
+# n = pypsa.Network(pypsa_network_path)
+# acbuses = {'LUAC':'LU', 'DEAC':'DE', 'FRAC':'FR', 'ATAC':'AT', 'BEAC':'BE', 'HRAC':'HR', 'CZAC':'CZ', 'HUAC':'HU', 'NLAC':'NL', 'PLAC':'PL', 'ROAC':'RO', 'SKAC':'SK', 'SIAC':'SI'}
+# n.buses.rename(acbuses, inplace=True)
+# n.lines.loc[:, 'bus0'] = n.lines.loc[:, 'bus0'].replace(acbuses)
+# n.lines.loc[:, 'bus1'] = n.lines.loc[:, 'bus1'].replace(acbuses)
+# n.links.loc[:, 'bus0'] = n.links.loc[:, 'bus0'].replace(acbuses)
+# n.links.loc[:, 'bus1'] = n.links.loc[:, 'bus1'].replace(acbuses)
+# n.export_to_netcdf(pypsa_network_path)
+# n = pypsa.Network(pypsa_network_path)  # reload network after renaming buses
+market_params = config["markets_config"]["EOM"]["param_dict"]
+zones_identifier = market_params.get("zones_identifier", "zone_id")
 
-# n.buses.rename({'LUAC':'LU', 'DEAC':'DE', 'FRAC':'FR'}, inplace=True)
-# n.lines.loc[:, 'bus0'] = n.lines['bus0'].replace({'LUAC':'LU', 'DEAC':'DE', 'FRAC':'FR'})
-# n.lines.loc[:, 'bus1'] = n.lines['bus1'].replace({'LUAC':'LU', 'DEAC':'DE', 'FRAC':'FR'})
+pypsa_network_path = Path(market_params["network_path"])
+if not pypsa_network_path.is_absolute():
+    pypsa_network_path = (
+        Path(__file__).resolve().parent / pypsa_network_path
+    ).resolve()
+
+if not pypsa_network_path.is_file():
+    raise FileNotFoundError(f"PyPSA network file not found: {pypsa_network_path}")
+
+n = pypsa.Network(str(pypsa_network_path))
+print("Loaded network:", pypsa_network_path)
+print("Buses:", n.buses.index.tolist())
+
+if zones_identifier not in n.buses.columns:
+    log.warning(
+        "zones_identifier %r not found in bus columns: %s",
+        zones_identifier,
+        n.buses.columns.tolist(),
+    )
+
+bus_names = n.buses.index
+missing_areas = [area for area in areas if area not in bus_names]
+if missing_areas:
+    log.warning(
+        "Areas not found in network buses: %s. Available bus names: %s",
+        missing_areas,
+        bus_names.tolist(),
+    )
+# check if the zones_identifier values correspond to the area names in the pypsa network
+if zones_identifier in n.buses.columns:
+    zone_values = n.buses[zones_identifier].unique()
+    if not all(area in zone_values for area in areas):
+        missing_zones = [area for area in areas if area not in zone_values]
+        log.warning(f"The following areas are not found in the pypsa network zones_identifier '{zones_identifier}': {missing_zones}. Available zone values: {zone_values}")
+
 
 if __name__ == "__main__":
     db_uri = "postgresql://assume:assume@localhost:5432/assume"
