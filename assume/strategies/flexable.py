@@ -4,6 +4,8 @@
 
 from datetime import datetime, timedelta
 
+import numpy as np
+
 from assume.common.base import MinMaxStrategy, SupportsMinMax
 from assume.common.market_objects import MarketConfig, Orderbook, Product
 from assume.common.utils import get_products_index, parse_duration
@@ -55,10 +57,11 @@ class EnergyHeuristicFlexableStrategy(MinMaxStrategy):
         """
 
         start = product_tuples[0][0]
-        end = product_tuples[-1][1]
 
         previous_power = unit.get_output_before(start)
-        min_power_values, max_power_values = unit.calculate_min_max_power(start, end)
+        min_power_values, max_power_values = unit.calculate_product_min_max_power(
+            product_tuples
+        )
 
         op_time = unit.get_operation_time(start)
 
@@ -79,7 +82,7 @@ class EnergyHeuristicFlexableStrategy(MinMaxStrategy):
 
             current_power = unit.outputs["energy"].at[start]
 
-            available_power = unit.get_available_power(start, end)
+            available_power = unit.get_free_power(start, end)
 
             # adjust max_power for ramp speed
             max_power = unit.calculate_ramp(
@@ -153,8 +156,16 @@ class EnergyHeuristicFlexableStrategy(MinMaxStrategy):
                 },
             )
             # calculate previous power with planned dispatch (bid_quantity)
-            previous_power = bid_quantity_inflex + bid_quantity_flex + current_power
-            op_time = max(op_time, 0) + 1 if previous_power > 0 else min(op_time, 0) - 1
+            previous_power = (
+                bid_quantity_inflex
+                + bid_quantity_flex
+                + unit.get_last_output(start, end)
+            )
+            steps = round((end - start) / unit.index.freq)
+            if previous_power > 0:
+                op_time = max(op_time, 0) + steps
+            else:
+                op_time = min(op_time, 0) - steps
 
         bids = self.remove_empty_bids(bids)
 
@@ -227,10 +238,9 @@ class CapacityHeuristicBalancingPosStrategy(MinMaxStrategy):
         """
 
         start = product_tuples[0][0]
-        end = product_tuples[-1][1]
         previous_power = 0
-        _, max_power_values = unit.calculate_min_max_power(
-            start, end, market_config.product_type
+        _, max_power_values = unit.calculate_product_min_max_power(
+            product_tuples, market_config.product_type
         )  # get max_power for the product type
 
         bids = []
@@ -366,8 +376,9 @@ class CapacityHeuristicBalancingNegStrategy(MinMaxStrategy):
         for product in product_tuples:
             start = product[0]
             end = product[1]
-            current_power = unit.outputs["energy"].at[start]
-
+            if start > unit.index[-1]:
+                # the product starts after the end of the simulation
+                break
             available_power = unit.get_available_power(start, end)
             if available_power < unit.min_power:
                 # the unit cannot run, so there is no output to reduce
@@ -376,16 +387,20 @@ class CapacityHeuristicBalancingNegStrategy(MinMaxStrategy):
 
             # reserve reduces the output from the sold schedule
             # if nothing is sold yet, the unit is assumed to continue at its previous output
-            if current_power > 0:
-                previous_power = current_power
-            output = min(previous_power, available_power)
+            time_steps = slice(start, end - unit.index.freq)
+            sold_power = unit.outputs["energy"].loc[time_steps]
+            output = np.where(sold_power > 0, sold_power, previous_power)
+            if sold_power[-1] > 0:
+                previous_power = sold_power[-1]
+            output = np.minimum(output, available_power)
 
             # lowest possible output, on top of the reserve that is already held
-            min_power = max(unit.min_power, unit.outputs["heat"].at[start])
+            min_power = np.maximum(unit.min_power, unit.outputs["heat"].loc[time_steps])
             if unit.ramp_down is not None:
-                min_power = max(min_power, output - unit.ramp_down)
-            min_power += unit.outputs["capacity_neg"].at[start]
-            bid_quantity = output - min_power
+                min_power = np.maximum(min_power, output - unit.ramp_down)
+            min_power += unit.outputs["capacity_neg"].loc[time_steps]
+            # the reserve has to be available in all time steps of the product
+            bid_quantity = (output - min_power).min()
             if bid_quantity <= 0:
                 continue
 

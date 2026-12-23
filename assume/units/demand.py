@@ -155,6 +155,21 @@ class Demand(SupportsMinMax):
 
         return bid_volume, bid_volume
 
+    def _aggregate_min_max_power(
+        self, min_power: np.ndarray, max_power: np.ndarray
+    ) -> tuple[float, float]:
+        """
+        Aggregates the demand of the time steps of one product to its average.
+
+        Args:
+            min_power (np.ndarray): The min power of each time step.
+            max_power (np.ndarray): The max power of each time step.
+
+        Returns:
+            tuple[float, float]: The average demand as min and max power.
+        """
+        return min_power.mean(), max_power.mean()
+
     def calculate_marginal_cost(self, start: datetime, power: float) -> float:
         """
         Calculate the marginal cost of the unit returns the marginal cost of the unit based on the provided time and power.

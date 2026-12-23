@@ -325,6 +325,25 @@ class PowerPlant(SupportsMinMax):
         availability = self.forecaster.availability.loc[start : end - self.index.freq]
         return availability.min() * self.max_power
 
+    def get_free_power(self, start: datetime, end: datetime) -> float:
+        """
+        Returns the available power for the first time step of the given period, reduced if
+        less power is free on top of the sold schedule in one of the other time steps.
+
+        Args:
+            start (datetime.datetime): The start of the period.
+            end (datetime.datetime): The end of the period (exclusive).
+
+        Returns:
+            float: The available power.
+        """
+        time_steps = slice(start, end - self.index.freq)
+        available_power = self.forecaster.availability.loc[time_steps] * self.max_power
+        sold_power = self.outputs["energy"].loc[time_steps]
+        if len(sold_power) == 1:
+            return available_power[0]
+        return sold_power[0] + (available_power - sold_power).min()
+
     def calculate_min_max_power(
         self, start: datetime, end: datetime, product_type="energy"
     ) -> tuple[np.ndarray, np.ndarray]:
