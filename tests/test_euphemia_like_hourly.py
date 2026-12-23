@@ -6,6 +6,8 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+pytest.importorskip("pypsa")
+import pypsa
 from pyomo.environ import SolverFactory
 
 from assume.markets.clearing_algorithms.euphemia_like import ComplexClearingRole
@@ -39,7 +41,8 @@ def make_role():
         (timedelta(hours=1), 10.0),
     ],
 )
-def test_simple_clearing_end_to_end(duration, expected_energy):
+@pytest.mark.require_network
+def test_clearing_end_to_end(duration, expected_energy):
     start = datetime(2026, 1, 1, 12, 0)
     end = start + duration
     products = [(start, end, None)]
@@ -79,7 +82,7 @@ def test_simple_clearing_end_to_end(duration, expected_energy):
     assert 20.0 - 1e-6 <= result["price"] <= 100.0 + 1e-6
     assert flows["maxbex"] == []
 
-
+@pytest.mark.require_network
 def test_mixed_resolution_is_rejected():
     start = datetime(2026, 1, 1, 12, 0)
     products = [

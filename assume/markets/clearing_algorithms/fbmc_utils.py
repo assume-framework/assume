@@ -6,15 +6,15 @@
 Utilities for pre-computing Flow-Based Market Coupling (FBMC) parameters.
 
 Implemented:
-- nodal D-2 base case with PyPSA;
-- nodal PTDFs;
-- GSKs;
+- nodal D-2 (2 days before delivery) reference case with PyPSA;
+- nodal PTDFs (Power Transfer Distribution Factors);
+- GSKs (Generation Shift Keys);
 - zonal and zone-to-zone PTDFs;
 - CNE selection;
-- N-1 CNECs using LODFs;
+- N-1 CNECs using Line Outage Distribution Factors (LODFs);
 - direct POMATO-style FB domain representation:
       zPTDF * NET_EXPORT_FB <= RAM;
-- FRM and minRAM;
+- FRM and minRAM (Flow Reliability Margin and minimum Remaining Available Margin);
 - an explicit flow-based region.
 
 Physical quantities remain in MW:
@@ -233,8 +233,8 @@ def _line_capacity(
     Return physical line capacities in MW for every snapshot.
 
     Time-dependent ``lines_t.s_max_pu`` values are used when available;
-    otherwise static ``lines.s_max_pu`` values are used. Missing values fall
-    back to one.
+    otherwise static ``lines.s_max_pu`` values are used. Missing per unit
+    values fall back to one.
     """
     static_s_max_pu = network.lines["s_max_pu"].fillna(1.0)
 
@@ -681,7 +681,7 @@ def calculate_lodf(
     nodal_ptdf: pd.DataFrame,
 ) -> pd.DataFrame:
     """
-    Calculate N-1 LODFs from nodal PTDFs.
+    Calculate N-1 Line Outage Distribution Factors (LODFs) from nodal PTDFs.
 
     ``lodf.loc[monitored_line, outage_line]`` gives the relative flow
     change on the monitored line caused by the outage of outage_line.
@@ -1011,7 +1011,7 @@ def select_cnes(
     Select Critical Network Elements.
 
     A line is selected if at least one absolute zone-to-zone PTDF within the
-    FB region reaches alpha. The CNE list is the union over all snapshots.
+    FB region reaches alpha (default is 5 %). The CNE list is the union over all snapshots.
 
     Cross-border lines are automatically included only where both endpoint
     zones belong to the FB region.

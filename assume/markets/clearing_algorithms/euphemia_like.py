@@ -3256,7 +3256,7 @@ class ComplexClearingRole(MarketRole):
         self.solver_name = get_supported_solver_pyomo(
             marketconfig.param_dict.get(
                 "solver_name", "gurobi"
-            )  # changed default to gurobi
+            )
         )
         self.solver = SolverFactory(self.solver_name)
         self.solver_options = {}
