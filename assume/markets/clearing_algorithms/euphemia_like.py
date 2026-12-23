@@ -22,7 +22,7 @@ Order types
 - Storage orders (SO): continuous charge, discharge and state of charge
   (SOC), optimised jointly with the market over the whole horizon.
 
-Clearing workflow (ComplexClearingRole.clear)
+Clearing workflow (EuphemiaLikeRole.clear)
 ---------------------------------------------
 0. Preparation
    The order book, market products and storage orders are validated. If a
@@ -1283,7 +1283,7 @@ def market_clearing_opt(  # TODO check if this function is still used somewhere 
     Build and solve one master model without price-feasibility handling.
 
     Convenience wrapper around ``build_market_clearing_model``. The
-    production path in ``ComplexClearingRole.clear`` uses
+    production path in ``EuphemiaLikeRole.clear`` uses
     ``solve_master_with_price_cuts`` instead.
 
     Args:
@@ -3219,7 +3219,7 @@ def calculate_maxbex(
     return results
 
 
-class ComplexClearingRole(MarketRole):
+class EuphemiaLikeRole(MarketRole):
     """
     EUPHEMIA-like market clearing with NTC, FBMC, or hybrid coupling.
 

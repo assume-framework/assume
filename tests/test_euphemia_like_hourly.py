@@ -10,7 +10,7 @@ pytest.importorskip("pypsa")
 import pypsa
 from pyomo.environ import SolverFactory
 
-from assume.markets.clearing_algorithms.euphemia_like import ComplexClearingRole
+from assume.markets.clearing_algorithms.euphemia_like import EuphemiaLikeRole
 
 
 def make_role():
@@ -19,7 +19,7 @@ def make_role():
         pytest.skip("Install highspy to run this test.")
 
     # Bypass agent setup; clear() receives the fields it needs directly.
-    role = ComplexClearingRole.__new__(ComplexClearingRole)
+    role = EuphemiaLikeRole.__new__(EuphemiaLikeRole)
     role.marketconfig = SimpleNamespace(param_dict={})
     role.solver = solver
     role.solver_options = {}
