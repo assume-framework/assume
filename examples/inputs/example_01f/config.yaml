@@ -19,6 +19,8 @@ eom_case:
       opening_frequency: 1d
       opening_duration: 1h
       volume_unit: MWh
+      volume_tick: 0.1
+      price_tick: 0.01
       maximum_volume: 1000000
       price_unit: EUR/MWh
       market_mechanism: pay_as_clear
@@ -40,6 +42,8 @@ ltm_case:
       opening_frequency: 1d
       opening_duration: 1h
       volume_unit: MWh
+      volume_tick: 0.1
+      price_tick: 0.01
       maximum_volume: 1000000
       price_unit: EUR/MWh
       market_mechanism: pay_as_clear
@@ -56,6 +60,8 @@ ltm_case:
       opening_frequency: 7d
       opening_duration: 1h
       volume_unit: MW
+      volume_tick: 0.1
+      price_tick: 0.01
       maximum_volume: 1000000
       price_unit: EUR/MW
       market_mechanism: pay_as_bid

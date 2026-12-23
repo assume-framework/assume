@@ -210,6 +210,8 @@ class PayAsClearRole(MarketRole):
         accepted_orders: Orderbook = []
         rejected_orders: Orderbook = []
         meta = []
+        # whole numbers of ticks avoid rounding errors, which could set the price
+        tick = self.marketconfig.volume_tick
         orderbook.sort(key=market_getter)
         for product, product_orders in groupby(orderbook, market_getter):
             product_orders = list(product_orders)
@@ -220,6 +222,8 @@ class PayAsClearRole(MarketRole):
 
             prices = np.array([x["price"] for x in product_orders], dtype=float)
             volumes = np.array([x["volume"] for x in product_orders], dtype=float)
+            if tick:
+                volumes = np.rint(volumes / tick)
             supply, demand = volumes > 0, volumes < 0
             # volume 0 is ignored/invalid
 
@@ -235,6 +239,8 @@ class PayAsClearRole(MarketRole):
             accepted_volumes[supply] = supply_accepted
             # demand volumes are negative
             accepted_volumes[demand] -= demand_accepted
+            if tick:
+                accepted_volumes = np.round(accepted_volumes * tick, 10)
 
             accepted_supply_orders: Orderbook = []
             accepted_demand_orders: Orderbook = []
@@ -290,6 +296,8 @@ class PayAsBidRole(MarketRole):
         accepted_orders: Orderbook = []
         rejected_orders: Orderbook = []
         meta = []
+        # whole numbers of ticks avoid rounding errors, which could set the price
+        tick = self.marketconfig.volume_tick
         orderbook.sort(key=market_getter)
         for product, product_orders in groupby(orderbook, market_getter):
             product_orders = list(product_orders)
@@ -302,6 +310,8 @@ class PayAsBidRole(MarketRole):
             volumes = np.array(
                 [order["volume"] for order in product_orders], dtype=float
             )
+            if tick:
+                volumes = np.rint(volumes / tick)
             supply = volumes > 0
             demand = volumes < 0
             # volume 0 is ignored/invalid
@@ -319,6 +329,8 @@ class PayAsBidRole(MarketRole):
             accepted_volumes[supply] = supply_accepted
             # demand volumes are negative
             accepted_volumes[demand] -= demand_accepted
+            if tick:
+                accepted_volumes = np.round(accepted_volumes * tick, 10)
 
             # supply orders receive their own price, demand orders pay the volume-weighted
             # price of the supply orders they were matched with
