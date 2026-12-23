@@ -23,7 +23,6 @@ from assume.scenario.entsoe_helper.mappings import (
     BIDDING_ZONE_LOCATIONS,
     COUNTRY_LOCATIONS,
     DEFAULT_BLOCK_SIZE_MW,
-    DEFAULT_BLOCK_SIZES_MW,
     DEFAULT_CO2_PRICE_EUR_T,
     DEFAULT_EFFICIENCIES,
     DEFAULT_EMISSION_FACTORS,
@@ -79,7 +78,8 @@ def load_entsoe(
         timestep (timedelta): simulation time step (e.g. 15 min or 1 h)
         api_key (str, optional): ENTSO-E API key
         fuel_price_ranges (dict, optional): block spread in €/MWh per fuel
-        block_sizes_mw (dict, optional): block size in MW per technology
+        block_sizes_mw (dict, optional): block size in MW per technology;
+            defaults to one aggregate unit per technology and bidding zone
         efficiencies (dict, optional): power-to-electricity efficiency
             (MWh_el per MWh fuel) per technology for thermal units. Defaults
             to ``mappings.DEFAULT_EFFICIENCIES``.
@@ -121,7 +121,7 @@ def load_entsoe(
 
     entsoe = EntsoeInterface(api_key=api_key)
     fuel_price_ranges = DEFAULT_FUEL_PRICE_RANGES | (fuel_price_ranges or {})
-    block_sizes_mw = DEFAULT_BLOCK_SIZES_MW | (block_sizes_mw or {})
+    block_sizes_mw = block_sizes_mw or {}
     efficiencies = DEFAULT_EFFICIENCIES | (efficiencies or {})
     storage = default_storage_params()
     storage.update(storage_defaults or {})

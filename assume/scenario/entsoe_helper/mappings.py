@@ -140,28 +140,9 @@ PSR_TO_ASSUME: dict[str, TechnologyMapping] = {
     ),
 }
 
-# Block size in MW used to split a technology's installed capacity into
-# merit-order blocks. Thermal values are the capacity-weighted mean unit size
-# (sum(P^2) / sum(P), i.e. the size of the unit a typical MW sits in) per fuel
-# in examples/inputs/example_03/powerplant_units.csv (German fleet, 262 units),
-# rounded to 10 MW: hard coal 602, lignite 652, gas 384, oil 198, nuclear 1432.
-# They are consistent with the reference plant sizes in Kost et al., Fraunhofer
-# ISE, "Stromgestehungskosten Erneuerbare Energien", Aug. 2024, section 3
-# (lignite 800-1000, hard coal 600-800, CCGT 400-600, gas turbine 200 MW).
-# Hydro storage is the same measure for the discharge power in
-# example_03/storage_units.csv (614 MW).
-DEFAULT_BLOCK_SIZES_MW: dict[str, float] = {
-    "hard coal": 600.0,
-    "lignite": 650.0,
-    "gas": 380.0,
-    "oil": 200.0,
-    "nuclear": 1430.0,
-    "hydro_storage": 610.0,
-}
-# Technologies without an entry above (e.g. hydro, biomass, batteries) have no
-# unit-level data in example_03 and use the capacity-weighted mean unit size of
-# its whole thermal fleet (646 MW).
-DEFAULT_BLOCK_SIZE_MW = 650.0
+# Default to one aggregate unit per technology and bidding zone for typical
+# ENTSO-E capacities. Pass block_sizes_mw to load_entsoe for merit-order blocks.
+DEFAULT_BLOCK_SIZE_MW = 100_000.0
 
 # Fallback fuel prices, used when instrat.pl has no data for the requested
 # period or is switched off. Source: Kost et al., Fraunhofer ISE,
@@ -297,7 +278,7 @@ def interpolate_block_prices(
     if n_blocks <= 0:
         return []
     if n_blocks == 1:
-        return [price_high]
+        return [(price_high + price_low) / 2]
     step = (price_high - price_low) / (n_blocks - 1)
     return [price_high - i * step for i in range(n_blocks)]
 
