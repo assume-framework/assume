@@ -146,9 +146,14 @@ def check_market_timing(
     The following is checked for all openings in [start, end):
 
     - error: the bidding window closes after the first product is delivered
-    - warning: a market opens at the same time another market is cleared and both trade
-      an overlapping delivery period, so the results of that clearing are not yet
-      available to the bidders of the opening market
+    - warning: a market opens before another market is cleared or at the same time and both
+      trade an overlapping delivery period, so the results of that clearing are not yet
+      available to the bidders of the opening market. Positive and negative reserve
+      capacity may be auctioned together, as in the real auctions.
+    - warning: an energy market is cleared when its delivery starts and another market is
+      cleared at the same time. The units execute the first time step with the first
+      result, so their ramping correction and the later volume are added up. Clear the
+      market before its delivery starts, as real markets do.
     - warning: a market opens again before its previous opening was cleared
 
     Args:
@@ -203,31 +208,71 @@ def check_market_timing(
                     )
                 )
 
+    product_types = {config.market_id: config.product_type for config in market_configs}
     for market_id, market_openings in openings.items():
         for other_id, other_openings in openings.items():
             if other_id == market_id:
                 continue
+            product_type, other_type = product_types[market_id], product_types[other_id]
+            opposite_reserves = {product_type, other_type} == {
+                "capacity_pos",
+                "capacity_neg",
+            }
             for market_opening in market_openings:
                 for other in other_openings:
+                    if (
+                        market_opening.closing == other.closing
+                        and market_opening.closing == market_opening.delivery_start
+                        and not product_type.startswith("capacity")
+                    ):
+                        issues.append(
+                            TimingIssue(
+                                "warning",
+                                market_id,
+                                market_opening.opening,
+                                f"{market_id} opening at {market_opening.opening} is "
+                                f"cleared at {market_opening.closing}, when its delivery "
+                                f"starts and {other_id} is cleared too, so the first time "
+                                f"step may be executed before the {market_id} volume is "
+                                f"added",
+                                market_opening.closing,
+                                market_opening.closing,
+                                f"{market_id} clears at delivery with {other_id}",
+                            )
+                        )
+
                     # only relevant if the other market clears the same delivery period
                     delivery_overlaps = (
                         market_opening.delivery_start < other.delivery_end
                         and other.delivery_start < market_opening.delivery_end
                     )
-                    if market_opening.opening != other.closing or not delivery_overlaps:
+                    # bids are sent on opening, so the other result has to be known by then
+                    result_missing = (
+                        other.opening <= market_opening.opening <= other.closing
+                    )
+                    if not delivery_overlaps or not result_missing:
                         continue
+                    if market_opening.opening == other.opening and (
+                        opposite_reserves or market_id < other_id
+                    ):
+                        # report markets opening together only once
+                        continue
+                    if market_opening.opening == other.closing:
+                        text, label = "when", "as"
+                    else:
+                        text, label = "before", "before"
                     issues.append(
                         TimingIssue(
                             "warning",
                             market_id,
                             market_opening.opening,
-                            f"{market_id} opens at {market_opening.opening} when "
+                            f"{market_id} opens at {market_opening.opening} {text} "
                             f"{other_id} is cleared for an overlapping delivery period, "
                             f"so these {other_id} results are not available to bidders "
                             f"on {market_id}",
                             market_opening.opening,
-                            market_opening.opening,
-                            f"{market_id} opens as {other_id} clears",
+                            other.closing,
+                            f"{market_id} opens {label} {other_id} clears",
                         )
                     )
 

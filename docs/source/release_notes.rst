@@ -12,6 +12,13 @@ Upcoming Release
   The features in this section are not released yet, but will be part of the next release! To use the features already you have to install the main branch,
   e.g. ``pip install git+https://github.com/assume-framework/assume``
 
+**Improvements:**
+  - **Market timing check**: ``check_market_timing`` now also warns if a market opens while another market for an overlapping delivery period is still open, and if an energy market is cleared at the start of its delivery together with another market. Positive and negative reserve capacity may be auctioned together. The market times of the examples ``example_01c`` (``eom_and_crm``) and ``example_01f`` (``ltm_case``) are corrected, as power plants could sell the same capacity twice there.
+
+**Bug Fixes:**
+  - **Volume and price ticks** (`#843 <https://github.com/assume-framework/assume/issues/843>`_): ``volume_tick`` and ``price_tick`` are now applied by the market when it receives the bids, for all bidding strategies. Volumes are rounded towards zero, prices to the nearest tick, and bids below one ``volume_tick`` do not take part in the clearing. Before, volumes were rounded to the nearest number of ticks, so also up, block bids and other portfolio strategies failed, and the units and the outputs got the number of ticks as market result. **Breaking:** Bids to a market with ticks have to be in MW and €/MWh instead of numbers of ticks. ``PayAsClearRole`` and ``PayAsBidRole`` then calculate with whole numbers of ticks, so rounding errors can no longer set the price. All example configs without learning use ticks (0.1 MW and 0.01 €/MWh, reserve 1 MW), which changes their results slightly.
+  - **Price of rejected block bids**: ``accepted_price`` of rejected block bids contained the prices of the first products of the auction instead of the hours of the block.
+
 0.7.1 - (7th December 2026)
 ============================
 

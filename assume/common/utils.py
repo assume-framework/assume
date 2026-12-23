@@ -5,6 +5,7 @@
 import calendar
 import inspect
 import logging
+import math
 import os
 import random
 import re
@@ -347,6 +348,26 @@ def aggregate_step_amount(orderbook: Orderbook, begin=None, end=None, groupby=No
                 aggregation[groupdata_str].append(d_list)
 
     return [j for sub in list(aggregation.values()) for j in sub]
+
+
+def round_to_tick(value: float, tick: float, towards_zero: bool = False) -> float:
+    """
+    Rounds a volume or price to a multiple of the tick.
+
+    Args:
+        value (float): The volume or price.
+        tick (float): The step increment.
+        towards_zero (bool): Rounds to the next smaller absolute value instead of the nearest one.
+
+    Returns:
+        float: The rounded value.
+    """
+    ticks = float(value) / tick
+    if towards_zero:
+        # the tolerance is needed as e.g. 0.3 / 0.1 is slightly below 3
+        ticks = math.copysign(math.floor(abs(ticks) + 1e-6), ticks)
+    # avoids values like 3 * 0.1 = 0.30000000000000004 and -0.0
+    return round(round(ticks) * tick, 10) + 0.0
 
 
 def separate_orders(orderbook: Orderbook):
