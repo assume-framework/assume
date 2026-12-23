@@ -152,3 +152,5 @@ examples/notebooks/outputs
 *.nbconvert.ipynb
 fameSetup.yaml
 .claude
+
+evaluate_core-entsoe.ipynb
