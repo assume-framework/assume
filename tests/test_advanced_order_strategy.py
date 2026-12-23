@@ -97,6 +97,32 @@ def test_eom_with_blocks(mock_market_config, power_plant):
     }
 
 
+@pytest.mark.parametrize(
+    "strategy",
+    [EnergyHeuristicFlexableBlockStrategy, EnergyHeuristicFlexableLinkedStrategy],
+)
+def test_block_price_uses_the_volumes_of_its_hours(
+    mock_market_config, power_plant, strategy
+):
+    """The first two hours are blocked by the minimum down time. The start-up costs of the
+    third hour are still part of the average price of the block."""
+    power_plant.ramp_up = power_plant.ramp_down = 1000  # MW/timestep
+    power_plant.min_down_time = 3
+    power_plant.min_operating_time = 4
+    power_plant.hot_start_cost = power_plant.warm_start_cost = 20_000
+    power_plant.cold_start_cost = 20_000
+    index = pd.date_range("2023-07-01", periods=12, freq="h")
+    power_plant.outputs["energy"].loc[index[0] : index[4]] = 600
+    products = [(t, t + pd.Timedelta(hours=1), None) for t in index[6:10]]
+
+    bids = strategy().calculate_bids(power_plant, mock_market_config, products)
+    block = [bid for bid in bids if bid["bid_type"] == "BB"]
+    assert len(block) == 1
+    assert list(block[0]["volume"].values()) == [0, 0, 200, 200]
+    # start-up: 40 + 20000 / 4 h / 200 MW = 65, afterwards 40 - 20000 / 3 h / 200 MW = 6.67
+    assert block[0]["price"] == pytest.approx((65 + 40 - 100 / 3) / 2)
+
+
 def test_eom_with_links(mock_market_config, power_plant):
     power_plant.ramp_up = 400  # MW/timestep
     product_index = pd.date_range("2023-07-01", periods=24, freq="h")
