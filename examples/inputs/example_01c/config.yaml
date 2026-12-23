@@ -72,9 +72,9 @@ eom_and_crm:
       products:
         - duration: 4h
           count: 1
-          first_delivery: 2h
+          first_delivery: 1h
       opening_frequency: 4h
-      opening_duration: 30m
+      opening_duration: 1h
       volume_unit: MW
       volume_tick: 1
       price_tick: 0.01
@@ -91,9 +91,9 @@ eom_and_crm:
       products:
         - duration: 4h
           count: 1
-          first_delivery: 2h
+          first_delivery: 1h
       opening_frequency: 4h
-      opening_duration: 30m
+      opening_duration: 1h
       volume_unit: MW
       volume_tick: 1
       price_tick: 0.01

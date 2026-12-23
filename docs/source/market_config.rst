@@ -37,9 +37,6 @@ Here, a description of all options and the usage is given.
 
 The `opening_hours` is a recurrence rule which defines when the market is open.
 The `opening_duration` is a timedelta which defines how long the market is open. This can be used to leave time for negotiation in the agents.
-Bids are sent when a market opens. If several markets trade the same delivery period, open a market only after the earlier ones are cleared, otherwise its bids cannot use their results.
-Clear the markets before their delivery starts, as real markets do: an energy market which is cleared at the start of its delivery, together with another market, may lead to volumes which are counted twice.
-Both are checked when a simulation starts and with ``assume-market``.
 The `market_mechanism` is the name of the clearing method used for this market, and is mapped to the actual clearing_function in the initialization.
 The `minimum_bid_price`, `maximum_bid_price` and `maximum_bid_volume` are constraints for bids. All Bids of the sent orderbook are rejected and not considered for clearing if one or more are not in these bounds.
 An agent receives a "Rejected" message if this is the case.

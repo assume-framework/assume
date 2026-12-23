@@ -34,11 +34,11 @@ ltm_case:
     EOM:
       operator: EOM_operator
       product_type: energy
-      start_date: 2019-01-01 02:00 # opens after LTM_OTC is cleared
+      start_date: 2019-01-01 00:00
       products:
         - duration: 1h
           count: 24
-          first_delivery: 2h
+          first_delivery: 1h
       opening_frequency: 1d
       opening_duration: 1h
       volume_unit: MWh
@@ -56,7 +56,7 @@ ltm_case:
       products:
         - duration: 7d
           count: 1
-          first_delivery: 4h
+          first_delivery: 2h
       opening_frequency: 7d
       opening_duration: 1h
       volume_unit: MW
