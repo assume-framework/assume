@@ -255,6 +255,7 @@ class StorageCapacityHeuristicBalancingPosStrategy(MinMaxChargeStrategy):
             product_tuples, max_power_discharge_values
         ):
             start = product[0]
+            end = product[1]
             current_power = unit.outputs["energy"].at[start]
 
             # calculate ramping constraints for discharge
@@ -282,13 +283,14 @@ class StorageCapacityHeuristicBalancingPosStrategy(MinMaxChargeStrategy):
 
             # if specific revenue is positive, bid specific_revenue
             if specific_revenue >= 0:
-                capacity_price = specific_revenue
+                energy_price = specific_revenue
             else:
-                capacity_price = (
+                energy_price = (
                     abs(specific_revenue) * unit.min_power_discharge / bid_quantity
                 )
 
-            energy_price = capacity_price
+            # the energy price is in €/MWh, the capacity price in €/MW for the whole product
+            capacity_price = energy_price * ((end - start) / timedelta(hours=1))
 
             if market_config.product_type == "capacity_pos":
                 bids.append(
@@ -387,6 +389,7 @@ class StorageCapacityHeuristicBalancingNegStrategy(MinMaxChargeStrategy):
         bids = []
         for product, max_power_charge in zip(product_tuples, max_power_charge_values):
             start = product[0]
+            end = product[1]
             current_power = unit.outputs["energy"].at[start]
             bid_quantity = abs(
                 unit.calculate_ramp_charge(
@@ -477,23 +480,25 @@ def get_specific_revenue(unit, marginal_cost, t, foresight, price_forecast):
         price_forecast (FastSeries): The price forecast.
 
     Returns:
-        float: The specific revenue.
+        float: The specific revenue in €/MWh, averaged over the energy which can be discharged.
     """
 
     possible_revenue = 0
     soc = unit.get_soc(t)
     theoretic_SOC = soc
 
-    if t + foresight > price_forecast.index[-1]:
+    # slices include the end, the step starting at t + foresight is not part of the foresight
+    last = t + foresight - unit.index.freq
+    if last > price_forecast.index[-1]:
         _, max_power_discharge_values = unit.calculate_min_max_discharge(
             start=t, end=price_forecast.index[-1] + unit.index.freq, soc=theoretic_SOC
         )
         price_forecast = price_forecast.loc[t:]
     else:
         _, max_power_discharge_values = unit.calculate_min_max_discharge(
-            start=t, end=t + foresight + unit.index.freq, soc=theoretic_SOC
+            start=t, end=t + foresight, soc=theoretic_SOC
         )
-        price_forecast = price_forecast.loc[t : t + foresight]
+        price_forecast = price_forecast.loc[t:last]
 
     previous_power = unit.get_output_before(t)
 
@@ -505,7 +510,11 @@ def get_specific_revenue(unit, marginal_cost, t, foresight, price_forecast):
             previous_power=previous_power,
             requested_power_discharge=max_power_discharge,
         )
-        possible_revenue += (market_price - marginal_cost) * theoretic_power_discharge
+        possible_revenue += (
+            (market_price - marginal_cost)
+            * theoretic_power_discharge
+            * (unit.index.freq / timedelta(hours=1))
+        )
         theoretic_SOC -= (
             theoretic_power_discharge
             * unit.index.freq

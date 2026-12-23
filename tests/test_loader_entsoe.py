@@ -217,6 +217,8 @@ def test_variable_unit_uses_installed_capacity_and_availability(hourly_index):
     forecaster = world.add_unit.call_args[0][4]
     assert unit_params["max_power"] == 80_000.0
     assert forecaster.availability.iloc[0] == pytest.approx(5_000.0 / 80_000.0)
+    # the default of 1 hour would bind in simulations with 15-minute steps
+    assert unit_params["min_operating_time"] == unit_params["min_down_time"] == 0
 
 
 def test_resolve_co2_prices_uses_api_or_fallback(hourly_index):

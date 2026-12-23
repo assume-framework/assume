@@ -151,6 +151,8 @@ storage_capacity_heuristic_balancing_pos      CRM_pos             Analogous to :
                                                                   energy CRM.
 ============================================  ==================  ==================================================================================================================
 
+The heuristic balancing strategies bid reserve capacity (``capacity_pos``, ``capacity_neg``) in €/MW for the whole product, e.g. a block of 4 hours, independent of the time step of the simulation. Reserve energy (``energy_pos``, ``energy_neg``) is bid in €/MWh.
+
 Heuristic method API references:
 
 - :py:meth:`assume.strategies.naive_strategies.EnergyHeuristicElasticStrategy`

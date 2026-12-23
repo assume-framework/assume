@@ -58,7 +58,11 @@ class EnergyNaiveStrategy(MinMaxStrategy):
                 start, previous_power
             )  # calculation of the marginal costs
             volume = unit.calculate_ramp(
-                op_time, previous_power, max_power, current_power
+                op_time,
+                previous_power,
+                max_power,
+                current_power,
+                unit.get_available_power(start, product[1]),
             )
             bids.append(
                 {
@@ -123,7 +127,11 @@ class EnergyNaiveProfileStrategy(MinMaxStrategy):
 
         # calculate the ramp up volume using the initial maximum power
         volume = unit.calculate_ramp(
-            op_time, previous_power, max_power[0], current_power
+            op_time,
+            previous_power,
+            max_power[0],
+            current_power,
+            unit.get_available_power(start, end_all),
         )
 
         profile = {product[0]: volume for product in product_tuples}
