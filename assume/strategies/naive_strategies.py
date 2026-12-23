@@ -80,11 +80,8 @@ class EnergyNaiveStrategy(MinMaxStrategy):
                 op_time = max(op_time, 0) + 1
             else:
                 op_time = min(op_time, 0) - 1
-
-        if "node" in market_config.additional_fields:
-            return bids
-        else:
-            return self.remove_empty_bids(bids)
+                
+        return self.remove_empty_bids(bids)
 
 
 class EnergyNaiveProfileStrategy(MinMaxStrategy):
