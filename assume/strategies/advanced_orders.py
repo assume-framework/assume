@@ -60,10 +60,11 @@ class EnergyHeuristicFlexableBlockStrategy(EnergyHeuristicFlexableStrategy):
         """
 
         start = product_tuples[0][0]
-        end = product_tuples[-1][1]
 
         previous_power = unit.get_output_before(start)
-        min_power_values, max_power_values = unit.calculate_min_max_power(start, end)
+        min_power_values, max_power_values = unit.calculate_product_min_max_power(
+            product_tuples
+        )
 
         bids = []
         bid_quantity_block = {}
@@ -86,13 +87,15 @@ class EnergyHeuristicFlexableBlockStrategy(EnergyHeuristicFlexableStrategy):
             # Calculating possible bid amount and cost
             # =============================================================================
 
+            available_power = unit.get_free_power(start, end)
+
             # adjust max_power for ramp speed
             max_power = unit.calculate_ramp(
-                op_time, previous_power, max_power, current_power
+                op_time, previous_power, max_power, current_power, available_power
             )
             # adjust min_power for ramp speed
             min_power = unit.calculate_ramp(
-                op_time, previous_power, min_power, current_power
+                op_time, previous_power, min_power, current_power, available_power
             )
 
             bid_quantity_inflex = min_power
@@ -158,8 +161,16 @@ class EnergyHeuristicFlexableBlockStrategy(EnergyHeuristicFlexableStrategy):
                 },
             )
             # calculate previous power with planned dispatch (bid_quantity)
-            previous_power = bid_quantity_inflex + bid_quantity_flex + current_power
-            op_time = max(op_time, 0) + 1 if previous_power > 0 else min(op_time, 0) - 1
+            previous_power = (
+                bid_quantity_inflex
+                + bid_quantity_flex
+                + unit.get_last_output(start, end)
+            )
+            steps = round((end - start) / unit.index.freq)
+            if previous_power > 0:
+                op_time = max(op_time, 0) + steps
+            else:
+                op_time = min(op_time, 0) - steps
 
         # calculate weighted average of prices
         volume = 0
@@ -227,10 +238,11 @@ class EnergyHeuristicFlexableLinkedStrategy(EnergyHeuristicFlexableStrategy):
             Orderbook: A list of bids.
         """
         start = product_tuples[0][0]
-        end = product_tuples[-1][1]
 
         previous_power = unit.get_output_before(start)
-        min_power_values, max_power_values = unit.calculate_min_max_power(start, end)
+        min_power_values, max_power_values = unit.calculate_product_min_max_power(
+            product_tuples
+        )
 
         bids = []
         bid_quantity_block = {}
@@ -255,13 +267,15 @@ class EnergyHeuristicFlexableLinkedStrategy(EnergyHeuristicFlexableStrategy):
             # Calculating possible bid amount and cost
             # =============================================================================
 
+            available_power = unit.get_free_power(start, end)
+
             # adjust max_power for ramp speed
             max_power = unit.calculate_ramp(
-                op_time, previous_power, max_power, current_power
+                op_time, previous_power, max_power, current_power, available_power
             )
             # adjust min_power for ramp speed
             min_power = unit.calculate_ramp(
-                op_time, previous_power, min_power, current_power
+                op_time, previous_power, min_power, current_power, available_power
             )
 
             bid_quantity_inflex = min_power
@@ -330,8 +344,16 @@ class EnergyHeuristicFlexableLinkedStrategy(EnergyHeuristicFlexableStrategy):
                 },
             )
             # calculate previous power with planned dispatch (bid_quantity)
-            previous_power = bid_quantity_inflex + bid_quantity_flex + current_power
-            op_time = max(op_time, 0) + 1 if previous_power > 0 else min(op_time, 0) - 1
+            previous_power = (
+                bid_quantity_inflex
+                + bid_quantity_flex
+                + unit.get_last_output(start, end)
+            )
+            steps = round((end - start) / unit.index.freq)
+            if previous_power > 0:
+                op_time = max(op_time, 0) + steps
+            else:
+                op_time = min(op_time, 0) - steps
 
         # calculate weighted average of prices
         volume = 0

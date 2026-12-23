@@ -319,21 +319,10 @@ class Storage(SupportsMinMaxCharge):
         self.ensure_soc(start)
         self._soc_valid_until = start
 
-        last_executed = None
-        for t in self.index[start:end]:
-            last_executed = t
-            soc = self.outputs["soc"].at[t]
-            current_power = self.calculate_feasible_power(
-                self.outputs["energy"].at[t], soc
-            )
-            self.outputs["energy"].at[t] = current_power
-            if t != last:
-                self.outputs["soc"].at[t + self.index.freq] = (
-                    soc + self.calculate_delta_soc(current_power)
-                )
-
-        if last_executed is not None:
-            self._soc_valid_until = min(last_executed + self.index.freq, last)
+        steps = self.index[start:end]
+        if len(steps) > 0:
+            self.outputs["energy"].loc[start:end] = self._run_plan(start, steps[-1])
+            self._soc_valid_until = min(steps[-1] + self.index.freq, last)
 
         return self.outputs["energy"].loc[start:end]
 
@@ -427,13 +416,17 @@ class Storage(SupportsMinMaxCharge):
 
         # consider already made commitments on other markets and reserved capacities
         current_power = self.outputs["energy"].loc[start:end_excl]
-        capacity_pos = self.outputs["capacity_pos"].loc[start:end_excl]
         capacity_neg = self.outputs["capacity_neg"].loc[start:end_excl]
 
-        min_power_charge = self.min_power_charge - (current_power + capacity_pos)
+        # held positive reserve needs no minimum charge, as the storage can also discharge
+        min_power_charge = self.min_power_charge - current_power
         min_power_charge = min_power_charge.clip(max=0)
 
-        max_power_charge = self.max_power_charge - (current_power + capacity_neg)
+        # held negative reserve is positive and needs power to charge
+        max_power_charge = self.max_power_charge - (current_power - capacity_neg)
+
+        # held reserve can exceed the maximum power, but the additional power can not be positive
+        max_power_charge = max_power_charge.clip(max=0)
 
         # restrict charging according to max_soc, which also covers the current power and reserved capacity
         if soc is None:
@@ -441,7 +434,7 @@ class Storage(SupportsMinMaxCharge):
             soc = self.get_soc(start)
         max_soc_charge = self.calculate_soc_max_charge(soc)
         max_power_charge = max_power_charge.clip(
-            min=np.minimum(max_soc_charge - (current_power + capacity_neg), 0)
+            min=np.minimum(max_soc_charge - (current_power - capacity_neg), 0)
         )
 
         # check feasibility of min and max power charge, needs to be last to ensure soc clipping does not violate this
@@ -475,9 +468,9 @@ class Storage(SupportsMinMaxCharge):
 
         current_power = self.outputs["energy"].loc[start:end_excl]
         capacity_pos = self.outputs["capacity_pos"].loc[start:end_excl]
-        capacity_neg = self.outputs["capacity_neg"].loc[start:end_excl]
 
-        min_power_discharge = self.min_power_discharge - (current_power + capacity_neg)
+        # held negative reserve needs no minimum discharge, as the storage can also charge
+        min_power_discharge = self.min_power_discharge - current_power
         min_power_discharge = min_power_discharge.clip(min=0)
 
         max_power_discharge = self.max_power_discharge - (current_power + capacity_pos)
@@ -500,6 +493,125 @@ class Storage(SupportsMinMaxCharge):
         )
 
         return min_power_discharge, max_power_discharge
+
+    def calculate_soc_limited_power(
+        self, power: float, start: datetime, end: datetime, soc: float
+    ) -> float:
+        """
+        Limits a constant additional power to the maximum power and so that the SOC stays within
+        its limits during the whole period and afterwards, until all energy is delivered which is already sold or
+        bought for later. Held reserve needs energy (or free space) for one time step, in each time step in
+        which it is held.
+
+        When discharging, only the lower SOC limit is checked, and when charging only the upper
+        one, as the additional power can not violate the other limit.
+
+        Args:
+            power (float): The additional power, negative when charging.
+            start (datetime.datetime): The start of the period.
+            end (datetime.datetime): The end of the period (exclusive).
+            soc (float): The state of charge at the start.
+
+        Returns:
+            float: The limited additional power, 0 if the total power would be below the minimum power.
+        """
+        if power == 0:
+            return power
+        first = self.index.get_idx_from_date(start)
+        steps = max(round((end - start) / self.index.freq), 1)
+        plan = self.outputs["energy"].data[first:]
+        held_pos = self.outputs["capacity_pos"].data[first:]
+        held_neg = self.outputs["capacity_neg"].data[first:]
+        held = held_pos if power > 0 else held_neg
+        committed = np.flatnonzero((plan != 0) | (held != 0))
+        plan = plan[: max(steps, committed[-1] + 1 if len(committed) else 0)]
+        steps = min(steps, len(plan))
+        duration = self.index.freq / timedelta(hours=1)
+        # SOC limits of each time step, with the energy and free space needed for held reserve
+        lower_limit = self.min_soc - self._calculate_delta_soc_values(
+            held_pos[: len(plan)]
+        )
+        lower_limit = np.minimum(lower_limit, self.max_soc)
+        upper_limit = self.max_soc - self._calculate_delta_soc_values(
+            -held_neg[: len(plan)]
+        )
+        upper_limit = np.maximum(upper_limit, self.min_soc)
+        soc_limit = lower_limit if power > 0 else upper_limit
+
+        # the ramp rates only consider the first time step
+        if power > 0:
+            power = max(min(power, (self.max_power_discharge - plan[:steps]).min()), 0)
+        else:
+            power = min(max(power, (self.max_power_charge - plan[:steps]).max()), 0)
+
+        tolerance = 1e-9
+
+        def is_feasible(additional_power):
+            total = plan.copy()
+            total[:steps] += additional_power
+            path = soc + np.cumsum(self._calculate_delta_soc_values(total))
+            # energy already bought (sold) that does not fit (is not stored) is not delivered
+            if additional_power > 0:
+                limit = np.where(total < 0, upper_limit, self.max_soc)
+                path -= np.maximum.accumulate(np.maximum(path - limit, 0))
+                return (path >= soc_limit - tolerance).all()
+            limit = np.where(total > 0, lower_limit, self.min_soc)
+            path += np.maximum.accumulate(np.maximum(limit - path, 0))
+            return (path <= soc_limit + tolerance).all()
+
+        if not is_feasible(power):
+            sold = plan[:steps]
+            # SOC at the end of each time step without the additional power
+            path = soc + np.cumsum(self._calculate_delta_soc_values(plan))
+            if power > 0:
+                undeliverable = (path > upper_limit + tolerance).any()
+            else:
+                undeliverable = (path < lower_limit - tolerance).any()
+            if undeliverable or (sold * power < 0).any():
+                # the additional power changes the direction and so the efficiency, or it changes
+                # how much of the energy already sold or bought can be delivered
+                feasible, infeasible = 0.0, power
+                if not is_feasible(np.copysign(1e-6, power)):
+                    return 0
+                for _ in range(40):
+                    middle = (feasible + infeasible) / 2
+                    if is_feasible(middle):
+                        feasible = middle
+                    else:
+                        infeasible = middle
+                power = feasible
+            else:
+                # duration of the additional power until the end of each time step
+                hours = np.minimum(np.arange(1, len(plan) + 1), steps) * duration
+                if power > 0:
+                    energy = (path - soc_limit) * self.capacity
+                    energy *= self.efficiency_discharge
+                    power = max((energy / hours).min(), 0)
+                else:
+                    energy = (path - soc_limit) * self.capacity
+                    energy /= self.efficiency_charge
+                    power = min((energy / hours).max(), 0)
+
+        # the unit cannot run between its minimum charging and discharging power
+        total = plan[:steps] + power
+        below_minimum = (total > 0) & (total < self.min_power_discharge)
+        below_minimum |= (total < 0) & (total > self.min_power_charge)
+        return 0 if below_minimum.any() else power
+
+    def _calculate_delta_soc_values(self, power: np.ndarray) -> np.ndarray:
+        """
+        Calculates the change of the SOC for each time step.
+
+        Args:
+            power (np.ndarray): The power of each time step, negative when charging.
+
+        Returns:
+            np.ndarray: The change in state of charge of each time step.
+        """
+        energy = np.where(
+            power > 0, power / self.efficiency_discharge, power * self.efficiency_charge
+        )
+        return -energy * (self.index.freq / timedelta(hours=1)) / self.capacity
 
     def calculate_ramp_discharge(
         self,

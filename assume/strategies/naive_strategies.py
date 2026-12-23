@@ -35,14 +35,13 @@ class EnergyNaiveStrategy(MinMaxStrategy):
             Orderbook: The bids consisting of the start time, end time, only hours, price and volume.
         """
         start = product_tuples[0][0]  # start time of the first product
-        end_all = product_tuples[-1][1]  # end time of the last product
         previous_power = unit.get_output_before(
             start
         )  # power output of the unit before the start time of the first product
         op_time = unit.get_operation_time(start)
-        min_power_values, max_power_values = unit.calculate_min_max_power(
-            start, end_all
-        )  # minimum and maximum power output of the unit between the start time of the first product and the end time of the last product
+        min_power_values, max_power_values = unit.calculate_product_min_max_power(
+            product_tuples
+        )  # minimum and maximum power output of the unit for each product
 
         bids = []
         for product, min_power, max_power in zip(
@@ -58,7 +57,11 @@ class EnergyNaiveStrategy(MinMaxStrategy):
                 start, previous_power
             )  # calculation of the marginal costs
             volume = unit.calculate_ramp(
-                op_time, previous_power, max_power, current_power
+                op_time,
+                previous_power,
+                max_power,
+                current_power,
+                unit.get_free_power(start, product[1]),
             )
             bids.append(
                 {
@@ -75,11 +78,12 @@ class EnergyNaiveStrategy(MinMaxStrategy):
                 bids[-1]["max_power"] = unit.max_power if volume > 0 else unit.min_power
                 bids[-1]["min_power"] = min_power if volume > 0 else unit.max_power
 
-            previous_power = volume + current_power
+            previous_power = volume + unit.get_last_output(start, product[1])
+            steps = round((product[1] - start) / unit.index.freq)
             if previous_power > 0:
-                op_time = max(op_time, 0) + 1
+                op_time = max(op_time, 0) + steps
             else:
-                op_time = min(op_time, 0) - 1
+                op_time = min(op_time, 0) - steps
 
         if "node" in market_config.additional_fields:
             return bids
@@ -116,14 +120,21 @@ class EnergyNaiveProfileStrategy(MinMaxStrategy):
         end_all = product_tuples[-1][1]
         previous_power = unit.get_output_before(start)
         op_time = unit.get_operation_time(start)
-        _, max_power = unit.calculate_min_max_power(start, end_all)
+        # the volume is constant, so it has to be feasible in the whole period
+        _, max_power = unit.calculate_product_min_max_power(
+            [(start, end_all, product_tuples[0][2])]
+        )
 
         current_power = unit.outputs["energy"].at[start]
         marginal_cost = unit.calculate_marginal_cost(start, previous_power)
 
         # calculate the ramp up volume using the initial maximum power
         volume = unit.calculate_ramp(
-            op_time, previous_power, max_power[0], current_power
+            op_time,
+            previous_power,
+            max_power[0],
+            current_power,
+            unit.get_free_power(start, end_all),
         )
 
         profile = {product[0]: volume for product in product_tuples}

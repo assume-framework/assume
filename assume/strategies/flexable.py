@@ -4,6 +4,8 @@
 
 from datetime import datetime, timedelta
 
+import numpy as np
+
 from assume.common.base import MinMaxStrategy, SupportsMinMax
 from assume.common.market_objects import MarketConfig, Orderbook, Product
 from assume.common.utils import get_products_index, parse_duration
@@ -55,10 +57,11 @@ class EnergyHeuristicFlexableStrategy(MinMaxStrategy):
         """
 
         start = product_tuples[0][0]
-        end = product_tuples[-1][1]
 
         previous_power = unit.get_output_before(start)
-        min_power_values, max_power_values = unit.calculate_min_max_power(start, end)
+        min_power_values, max_power_values = unit.calculate_product_min_max_power(
+            product_tuples
+        )
 
         op_time = unit.get_operation_time(start)
 
@@ -79,13 +82,15 @@ class EnergyHeuristicFlexableStrategy(MinMaxStrategy):
 
             current_power = unit.outputs["energy"].at[start]
 
+            available_power = unit.get_free_power(start, end)
+
             # adjust max_power for ramp speed
             max_power = unit.calculate_ramp(
-                op_time, previous_power, max_power, current_power
+                op_time, previous_power, max_power, current_power, available_power
             )
             # adjust min_power for ramp speed
             min_power = unit.calculate_ramp(
-                op_time, previous_power, min_power, current_power
+                op_time, previous_power, min_power, current_power, available_power
             )
 
             bid_quantity_inflex = min_power
@@ -151,8 +156,16 @@ class EnergyHeuristicFlexableStrategy(MinMaxStrategy):
                 },
             )
             # calculate previous power with planned dispatch (bid_quantity)
-            previous_power = bid_quantity_inflex + bid_quantity_flex + current_power
-            op_time = max(op_time, 0) + 1 if previous_power > 0 else min(op_time, 0) - 1
+            previous_power = (
+                bid_quantity_inflex
+                + bid_quantity_flex
+                + unit.get_last_output(start, end)
+            )
+            steps = round((end - start) / unit.index.freq)
+            if previous_power > 0:
+                op_time = max(op_time, 0) + steps
+            else:
+                op_time = min(op_time, 0) - steps
 
         bids = self.remove_empty_bids(bids)
 
@@ -225,25 +238,41 @@ class CapacityHeuristicBalancingPosStrategy(MinMaxStrategy):
         """
 
         start = product_tuples[0][0]
-        end = product_tuples[-1][1]
-        previous_power = unit.get_output_before(start)
-        _, max_power_values = unit.calculate_min_max_power(
-            start, end, market_config.product_type
+        previous_power = 0
+        _, max_power_values = unit.calculate_product_min_max_power(
+            product_tuples, market_config.product_type
         )  # get max_power for the product type
 
         bids = []
         for product, max_power in zip(product_tuples, max_power_values):
             start = product[0]
-            op_time = unit.get_operation_time(start)
+            end = product[1]
+            available_power = unit.get_available_power(start, end)
+            if available_power < unit.min_power:
+                # the unit cannot run and has to start again afterwards
+                previous_power = 0
+                continue
+
+            # if no energy is sold yet, a running unit is assumed to continue at its previous output
+            if previous_power == 0 or unit.get_output_before(start) > 0:
+                previous_power = unit.get_output_before(start)
+                op_time = unit.get_operation_time(start)
 
             # calculate pos reserve volume
             current_power = unit.outputs["energy"].at[start]
             # max_power + current_power < previous_power + unit.ramp_up
             bid_quantity = unit.calculate_ramp(
-                op_time, previous_power, max_power, current_power
+                op_time,
+                previous_power,
+                max_power,
+                current_power,
+                available_power,
             )
+            # ramp down and minimum operating time do not add free power
+            bid_quantity = min(bid_quantity, max_power)
 
-            if bid_quantity == 0:
+            # negative if the sold schedule rises faster than the ramp
+            if bid_quantity <= 0:
                 continue
 
             marginal_cost = unit.calculate_marginal_cost(
@@ -251,11 +280,12 @@ class CapacityHeuristicBalancingPosStrategy(MinMaxStrategy):
                 previous_power + bid_quantity,
             )
             # Specific revenue if power was offered on the energy market
-            specific_revenue = get_specific_revenue(
+            specific_revenue = get_product_revenue(
                 price_forecast=unit.forecaster.price[self.reference_market],
                 marginal_cost=marginal_cost,
                 t=start,
                 foresight=self.foresight,
+                duration=end - start,
             )
 
             if specific_revenue >= 0:
@@ -290,7 +320,6 @@ class CapacityHeuristicBalancingPosStrategy(MinMaxStrategy):
                     "node": unit.node,
                 }
             )
-            previous_power = bid_quantity + current_power
 
         bids = self.remove_empty_bids(bids)
 
@@ -341,21 +370,37 @@ class CapacityHeuristicBalancingNegStrategy(MinMaxStrategy):
         """
 
         start = product_tuples[0][0]
-        end = product_tuples[-1][1]
         previous_power = unit.get_output_before(start)
-        min_power_values, _ = unit.calculate_min_max_power(start, end)
 
         bids = []
-        for product, min_power in zip(product_tuples, min_power_values):
+        for product in product_tuples:
             start = product[0]
-            op_time = unit.get_operation_time(start)
-            current_power = unit.outputs["energy"].at[start]
+            end = product[1]
+            if start > unit.index[-1]:
+                # the product starts after the end of the simulation
+                break
+            available_power = unit.get_available_power(start, end)
+            if available_power < unit.min_power:
+                # the unit cannot run, so there is no output to reduce
+                previous_power = 0
+                continue
 
-            # min_power + current_power > previous_power - unit.ramp_down
-            min_power = unit.calculate_ramp(
-                op_time, previous_power, min_power, current_power
-            )
-            bid_quantity = previous_power - min_power
+            # reserve reduces the output from the sold schedule
+            # if nothing is sold yet, the unit is assumed to continue at its previous output
+            time_steps = slice(start, end - unit.index.freq)
+            sold_power = unit.outputs["energy"].loc[time_steps]
+            output = np.where(sold_power > 0, sold_power, previous_power)
+            if sold_power[-1] > 0:
+                previous_power = sold_power[-1]
+            output = np.minimum(output, available_power)
+
+            # lowest possible output, on top of the reserve that is already held
+            min_power = np.maximum(unit.min_power, unit.outputs["heat"].loc[time_steps])
+            if unit.ramp_down is not None:
+                min_power = np.maximum(min_power, output - unit.ramp_down)
+            min_power += unit.outputs["capacity_neg"].loc[time_steps]
+            # the reserve has to be available in all time steps of the product
+            bid_quantity = (output - min_power).min()
             if bid_quantity <= 0:
                 continue
 
@@ -365,17 +410,19 @@ class CapacityHeuristicBalancingNegStrategy(MinMaxStrategy):
             )
 
             # Specific revenue if power was offered on the energy market
-            specific_revenue = get_specific_revenue(
+            specific_revenue = get_product_revenue(
                 price_forecast=unit.forecaster.price[self.reference_market],
                 marginal_cost=marginal_cost,
                 t=start,
                 foresight=self.foresight,
+                duration=end - start,
             )
 
             if specific_revenue < 0:
+                # the unit has to run at min_power + bid_quantity to offer the reserve
                 capacity_price = (
                     abs(specific_revenue)
-                    * (bid_quantity - unit.min_power)
+                    * (unit.min_power + bid_quantity)
                     / bid_quantity
                 )
             else:
@@ -408,7 +455,6 @@ class CapacityHeuristicBalancingNegStrategy(MinMaxStrategy):
                     "node": unit.node,
                 }
             )
-            previous_power = current_power + bid_quantity
 
         bids = self.remove_empty_bids(bids)
 
@@ -550,17 +596,49 @@ def get_specific_revenue(
         foresight (datetime.timedelta): The foresight of the unit.
 
     Returns:
-        float: The specific revenue of the unit.
+        float: The specific revenue of the unit in €/MW for the time of the foresight.
     """
 
-    if t + foresight > price_forecast.index[-1]:
+    freq = price_forecast.index.freq
+    # slices include the end, the step starting at t + foresight is not part of the foresight
+    last = t + foresight - freq
+    if last > price_forecast.index[-1]:
         price_forecast = price_forecast[t:]
     else:
-        price_forecast = price_forecast[t : t + foresight]
+        price_forecast = price_forecast[t:last]
 
-    possible_revenue = (price_forecast - marginal_cost).sum()
+    possible_revenue = (price_forecast - marginal_cost).sum() * (
+        freq / timedelta(hours=1)
+    )
 
     return possible_revenue
+
+
+def get_product_revenue(
+    price_forecast,
+    marginal_cost: float,
+    t: datetime,
+    foresight: timedelta,
+    duration: timedelta,
+):
+    """
+    Calculates the revenue of a product from the average margin within the foresight.
+
+    Args:
+        price_forecast (FastSeries): The price forecast.
+        marginal_cost (float): The marginal cost of the unit.
+        t (datetime.datetime): The start of the product.
+        foresight (datetime.timedelta): The foresight of the unit.
+        duration (datetime.timedelta): The length of the product.
+
+    Returns:
+        float: The revenue in €/MW for the whole product.
+    """
+    # the price forecast can end before the foresight
+    remaining = price_forecast.index[-1] + price_forecast.index.freq - t
+    foresight = min(foresight, remaining)
+    revenue = get_specific_revenue(price_forecast, marginal_cost, t, foresight)
+    return revenue * (duration / foresight)
 
 
 def update_avg_op_time(unit, product_type, start, end):
