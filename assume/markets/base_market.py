@@ -438,6 +438,17 @@ class MarketRole(MarketMechanism, Role):
 
         products = {product(order) for order in orderbook if has_volume(order)}
         empty_ids = {o.get("bid_id") for o in orderbook if not has_volume(o)} - {None}
+        # orders linked to a separated order are separated as well, also over several levels
+        while (
+            children := {
+                o.get("bid_id")
+                for o in orderbook
+                if o.get("parent_bid_id") in empty_ids
+            }
+            - empty_ids
+            - {None}
+        ):
+            empty_ids |= children
 
         orders, separated_orders = [], []
         for order in orderbook:

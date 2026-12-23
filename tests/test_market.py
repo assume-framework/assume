@@ -200,12 +200,14 @@ async def test_split_empty_orders(market_role: MarketRole):
         # the only bid of its product, which still needs a price
         _order(0, 20, "only_bid") | second_hour,
         _order(5, 20, "child", parent_bid_id="large"),
+        _order(5, 20, "grandchild", parent_bid_id="child"),
     ]
     separated = [
         _order(0, 20, "empty"),
         _order(0, 20, None),
         # cannot be accepted without its parent
         _order(5, 20, "child_of_empty", parent_bid_id="empty"),
+        _order(5, 20, "grandchild_of_empty", parent_bid_id="child_of_empty"),
     ]
     orders = [order for pair in zip(cleared, separated) for order in pair]
     assert market_role.split_empty_orders(orders) == (cleared, separated)
