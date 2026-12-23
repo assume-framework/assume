@@ -390,12 +390,26 @@ class SupportsMinMax(BaseUnit):
             tuple[np.ndarray, np.ndarray]: The min and max power for the given time period.
         """
 
+    def get_available_power(self, start: datetime, end: datetime) -> float:
+        """
+        Returns the lowest available power in the given period, e.g. reduced by an outage.
+
+        Args:
+            start (datetime.datetime): The start of the period.
+            end (datetime.datetime): The end of the period (exclusive).
+
+        Returns:
+            float: The available power. Infinite if the unit has no outages or deratings.
+        """
+        return math.inf
+
     def calculate_ramp(
         self,
         op_time: int,
         previous_power: float,
         requested_power: float,
         current_power: float = 0,
+        available_power: float = math.inf,
     ) -> float:
         """
         Corrects the possible power to offer according to ramping restrictions.
@@ -403,25 +417,29 @@ class SupportsMinMax(BaseUnit):
         Args:
             op_time (int): The operation time.
             previous_power (float): The previous power output of the unit.
-            requested_power (float): The planned power offer of the unit.
-            current_power (float): The current power output of the unit.
+            requested_power (float): The planned power offer of the unit, additional to current_power.
+            current_power (float): The power already sold for this time, e.g. at other markets.
+            available_power (float): The available power from get_available_power. An outage or
+                derating overrides the ramp rates and the minimum operating time.
 
         Returns:
             float: The corrected possible power to offer according to ramping restrictions.
         """
-        if self.ramp_down is None and self.ramp_up is None:
-            return requested_power
-
         # was off before, but should be on now and min_down_time is not reached
         if requested_power > 0 and op_time < 0 and op_time > -self.min_down_time:
             requested_power = 0
         # was on before, but should be off now and min_operating_time is not reached
-        elif requested_power == 0 and op_time > 0 and op_time < self.min_operating_time:
+        # the unit is only off if nothing is sold already, as requested_power is additional
+        elif (
+            requested_power == 0
+            and current_power == 0
+            and op_time > 0
+            and op_time < self.min_operating_time
+        ):
             requested_power = self.min_power
 
         if requested_power == 0:
-            # if less than min_power is required, we run min_power
-            # we could also split at self.min_power/2
+            # the unit is off or keeps its sold schedule
             return requested_power
 
         # ramp up constraint
@@ -440,7 +458,11 @@ class SupportsMinMax(BaseUnit):
                 previous_power - self.ramp_down - current_power,
                 self.min_power - current_power,
             )
-        return requested_power
+
+        # the unit cannot run at all below min_power
+        if available_power < self.min_power:
+            available_power = 0
+        return min(requested_power, max(available_power - current_power, 0))
 
     def get_max_lookback_op_time(self) -> int:
         """

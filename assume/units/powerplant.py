@@ -219,10 +219,11 @@ class PowerPlant(SupportsMinMax):
             previous_power = self.get_output_before(t)
             op_time = self.get_operation_time(t)
 
-            current_power = self.calculate_ramp(op_time, previous_power, current_power)
+            current_power = self.calculate_ramp(
+                op_time, previous_power, current_power, available_power=max_power
+            )
 
             if current_power > 0:
-                current_power = min(current_power, max_power)
                 current_power = max(current_power, self.min_power)
 
             self.outputs["energy"].at[t] = current_power
@@ -309,6 +310,20 @@ class PowerPlant(SupportsMinMax):
         )
 
         return marginal_cost
+
+    def get_available_power(self, start: datetime, end: datetime) -> float:
+        """
+        Returns the lowest available power in the given period, reduced by outages and deratings.
+
+        Args:
+            start (datetime.datetime): The start of the period.
+            end (datetime.datetime): The end of the period (exclusive).
+
+        Returns:
+            float: The available power.
+        """
+        availability = self.forecaster.availability.loc[start : end - self.index.freq]
+        return availability.min() * self.max_power
 
     def calculate_min_max_power(
         self, start: datetime, end: datetime, product_type="energy"
