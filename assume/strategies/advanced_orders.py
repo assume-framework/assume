@@ -67,7 +67,7 @@ class EnergyHeuristicFlexableBlockStrategy(EnergyHeuristicFlexableStrategy):
 
         bids = []
         bid_quantity_block = {}
-        bid_price_block = []
+        bid_price_block = {}
         op_time = unit.get_operation_time(start)
 
         for product, min_power, max_power in zip(
@@ -143,8 +143,7 @@ class EnergyHeuristicFlexableBlockStrategy(EnergyHeuristicFlexableStrategy):
 
             # add volume and price to block bid
             bid_quantity_block[product[0]] = bid_quantity_inflex
-            if bid_quantity_inflex > 0:
-                bid_price_block.append(bid_price_inflex)
+            bid_price_block[product[0]] = bid_price_inflex
 
             bids.append(
                 {
@@ -162,11 +161,10 @@ class EnergyHeuristicFlexableBlockStrategy(EnergyHeuristicFlexableStrategy):
             op_time = max(op_time, 0) + 1 if previous_power > 0 else min(op_time, 0) - 1
 
         # calculate weighted average of prices
-        volume = 0
-        price = 0
-        for i in range(len(bid_price_block)):
-            price += bid_price_block[i] * list(bid_quantity_block.values())[i]
-            volume += list(bid_quantity_block.values())[i]
+        volume = sum(bid_quantity_block.values())
+        price = sum(
+            bid_price_block[t] * quantity for t, quantity in bid_quantity_block.items()
+        )
         if volume != 0:
             mean_price = price / volume
 
@@ -234,7 +232,7 @@ class EnergyHeuristicFlexableLinkedStrategy(EnergyHeuristicFlexableStrategy):
 
         bids = []
         bid_quantity_block = {}
-        bid_price_block = []
+        bid_price_block = {}
         op_time = unit.get_operation_time(start)
 
         block_id = unit.id + "_block"
@@ -311,8 +309,8 @@ class EnergyHeuristicFlexableLinkedStrategy(EnergyHeuristicFlexableStrategy):
                 bid_price_flex = (1 - power_loss_ratio) * marginal_cost_flex
 
             bid_quantity_block[product[0]] = bid_quantity_inflex
+            bid_price_block[product[0]] = bid_price_inflex
             if bid_quantity_inflex > 0:
-                bid_price_block.append(bid_price_inflex)
                 parent_id = block_id
             else:
                 parent_id = None
@@ -334,11 +332,10 @@ class EnergyHeuristicFlexableLinkedStrategy(EnergyHeuristicFlexableStrategy):
             op_time = max(op_time, 0) + 1 if previous_power > 0 else min(op_time, 0) - 1
 
         # calculate weighted average of prices
-        volume = 0
-        price = 0
-        for i in range(len(bid_price_block)):
-            price += bid_price_block[i] * list(bid_quantity_block.values())[i]
-            volume += list(bid_quantity_block.values())[i]
+        volume = sum(bid_quantity_block.values())
+        price = sum(
+            bid_price_block[t] * quantity for t, quantity in bid_quantity_block.items()
+        )
 
         if volume != 0:
             mean_price = price / volume

@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 
 from assume.common.base import MinMaxStrategy, SupportsMinMax
 from assume.common.market_objects import MarketConfig, Orderbook, Product
-from assume.common.utils import get_products_index, parse_duration
+from assume.common.utils import parse_duration
 
 
 class EnergyHeuristicFlexableStrategy(MinMaxStrategy):
@@ -157,26 +157,6 @@ class EnergyHeuristicFlexableStrategy(MinMaxStrategy):
         bids = self.remove_empty_bids(bids)
 
         return bids
-
-    def calculate_reward(
-        self,
-        unit,
-        marketconfig: MarketConfig,
-        orderbook: Orderbook,
-    ):
-        """
-        Previously calculated and wrote the costs and profits to the unit's output.
-        Now only updates the average operation time of the unit, until fully refactored, see #853.
-
-        Args:
-            unit (SupportsMinMax): A unit that the unit operator manages.
-            marketconfig (MarketConfig): A market configuration.
-            orderbook (Orderbook): An orderbook with accepted and rejected orders for the unit.
-        """
-        products_index = get_products_index(orderbook)
-        update_avg_op_time(
-            unit, marketconfig.product_type, products_index[0], products_index[-1]
-        )
 
 
 class CapacityHeuristicBalancingPosStrategy(MinMaxStrategy):
@@ -441,7 +421,7 @@ def calculate_EOM_price_if_off(
     if bid_quantity_inflex == 0:
         return 0
 
-    # min_operating_time is in time steps, the markup is in €/MWh, so convert it to hours
+    # both times are in time steps, the markup is in €/MWh, so convert it to hours
     avg_operating_time = max(unit.avg_op_time, unit.min_operating_time) * (
         unit.index.freq / timedelta(hours=1)
     )
@@ -561,24 +541,3 @@ def get_specific_revenue(
     possible_revenue = (price_forecast - marginal_cost).sum()
 
     return possible_revenue
-
-
-def update_avg_op_time(unit, product_type, start, end):
-    """
-    Updates the average operation time for the unit based on the specified slice of outputs.
-
-    Args:
-        unit: The unit object containing `outputs`, `total_op_time`, and `avg_op_time`.
-        product_type: The product type to update.
-        start: The start index of the slice being updated.
-        end: The end index of the slice being updated (inclusive).
-    """
-    # Get the current slice of outputs
-    current_slice = unit.outputs[product_type].loc[start:end]
-
-    # Increment total operation time for operating periods in the slice
-    unit.total_op_time += (current_slice > 0).sum()
-
-    # Update the average operation time
-    total_periods = len(unit.index[:end]) + 1  # Total periods up to and including 'end'
-    unit.avg_op_time = unit.total_op_time / total_periods

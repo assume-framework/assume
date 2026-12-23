@@ -28,7 +28,7 @@ This calls `calculate_bids`` of each unit and returns the aggregated list of all
 This is the default for all UnitsOperators which do not have a separate strategy configured.
 
 Another implementation includes the :py:meth:`assume.strategies.portfolio_strategies.UnitsOperatorEnergyHeuristicCournotStrategy` that adds a markup to the marginal cost of each unit of the units operator.
-The marginal cost is computed with EnergyNaiveStrategy and the markup depends on the total capacity of the unit operator.
+The marginal cost is computed with EnergyNaiveStrategy and the markup depends on the total generation capacity of the unit operator. Demand bids get no markup.
 
 UnitStrategies
 --------------

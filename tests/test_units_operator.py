@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: MIT
 
 from collections.abc import AsyncIterator
+from copy import copy
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -16,16 +17,23 @@ from mango.util.clock import ExternalClock
 from mango.util.termination_detection import tasks_complete_or_sleeping
 
 from assume.common.fast_pandas import FastIndex
-from assume.common.forecaster import DemandForecaster, PowerplantForecaster
+from assume.common.forecaster import (
+    DemandForecaster,
+    PowerplantForecaster,
+    UnitForecaster,
+)
 from assume.common.market_objects import MarketConfig, MarketProduct
 from assume.common.units_operator import UnitsOperator
 from assume.common.utils import datetime2timestamp
+from assume.strategies.flexable_storage import StorageEnergyHeuristicFlexableStrategy
 from assume.strategies.naive_strategies import EnergyNaiveStrategy
 from assume.strategies.portfolio_strategies import (
     UnitsOperatorDirectStrategy,
+    UnitsOperatorEnergyHeuristicCournotStrategy,
 )
 from assume.units.demand import Demand
 from assume.units.powerplant import PowerPlant
+from assume.units.storage import Storage
 
 start = datetime(2020, 1, 1)
 end = datetime(2020, 12, 2)
@@ -112,6 +120,70 @@ async def test_independent_bids_portfolio(units_operator: UnitsOperator):
 
     assert orderbook[0]["volume"] == -1000
     assert orderbook[0]["price"] == 3000
+
+
+def add_plant(units_operator: UnitsOperator) -> PowerPlant:
+    """Adds a power plant of 1000 MW with a marginal cost of 20 €/MWh."""
+    index = units_operator.units["testdemand"].index
+    plant = PowerPlant(
+        id="testplant",
+        unit_operator="test_operator",
+        technology="hard coal",
+        bidding_strategies={"EOM": EnergyNaiveStrategy()},
+        max_power=1000,
+        min_power=0,
+        efficiency=0.5,
+        fuel_type="hard coal",
+        forecaster=PowerplantForecaster(index, fuel_prices={"hard coal": 10}),
+    )
+    units_operator.units["testplant"] = plant
+    return plant
+
+
+async def test_cournot_portfolio(units_operator: UnitsOperator):
+    """The markup depends on the generation capacity in the market and only applies to it."""
+    plant = add_plant(units_operator)
+    other_plant = copy(plant)
+    other_plant.bidding_strategies = {"other_market": EnergyNaiveStrategy()}
+    storage = Storage(
+        id="teststorage",
+        unit_operator="test_operator",
+        technology="hydro",
+        bidding_strategies={"EOM": StorageEnergyHeuristicFlexableStrategy()},
+        max_power_charge=-100,
+        max_power_discharge=100,
+        capacity=1000,
+        initial_soc=0.5,
+        forecaster=UnitForecaster(plant.index, market_prices={"EOM": 50}),
+    )
+    units_operator.units |= {"other_plant": other_plant, "teststorage": storage}
+    market_config = units_operator.available_markets[0]
+    market_config.additional_fields = ["bid_type"]
+
+    bids = UnitsOperatorEnergyHeuristicCournotStrategy(markup=0.01).calculate_bids(
+        units_operator, market_config, [(start, start + rd(hours=1), None)]
+    )
+    storage_bid = storage.calculate_bids(
+        market_config, [(start, start + rd(hours=1), None)]
+    )[0]
+    assert [(b["unit_id"], b["bid_id"], b["volume"], b["price"]) for b in bids] == [
+        ("testdemand", "testdemand_1", -1000, 3000),
+        ("testplant", "testplant_1", 1000, 20 + 0.01 * 1000),
+        ("teststorage", "teststorage_1", storage_bid["volume"], storage_bid["price"]),
+    ]
+    assert all("bid_type" in bid for bid in bids)
+    assert {bid["agent_addr"] for bid in bids} == {units_operator.context.addr}
+
+
+async def test_average_operating_time_after_execution(units_operator: UnitsOperator):
+    """The operating time is updated when the dispatch is executed, without the current step."""
+    plant = add_plant(units_operator)
+    plant.outputs["energy"].loc[start : start + rd(hours=3)] = [500, 500, 0, 500]
+    clock = units_operator.context.context.clock
+    last = datetime2timestamp(start)
+    clock.set_time(last + 3 * 3600)
+    units_operator.get_actual_dispatch("energy", last)
+    assert plant.avg_op_time == 2
 
 
 async def test_get_actual_dispatch(units_operator: UnitsOperator):
