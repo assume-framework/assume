@@ -236,13 +236,13 @@ def test_en_pos_must_plus_voluntary():
     assert vol["price"] == pytest.approx(50.0)
 
 
-def test_en_pos_marginal_cost_fallback():
-    """No CRM energy signal -> price falls back to discharge MC (5)."""
+def test_en_pos_opportunity_cost_fallback():
+    """No CRM energy signal -> asks for the day-ahead value of the energy (60)."""
     st = _make_storage(include_crm_signals=False)
     strategy = StorageCrmPosStrategy()
     bids = strategy.calculate_bids(st, _en_cfg("pos"), [(HOUR_START, HOUR_END, None)])
     assert len(bids) == 1
-    assert bids[0]["price"] == pytest.approx(MC_DIS)
+    assert bids[0]["price"] == pytest.approx(60.0)
 
 
 def test_en_neg_voluntary_only_priced_at_signal():
@@ -269,13 +269,13 @@ def test_en_neg_must_plus_voluntary():
     assert vol["price"] == pytest.approx(8.0)
 
 
-def test_en_neg_marginal_cost_fallback():
-    """No CRM energy signal -> price falls back to charge MC (2)."""
+def test_en_neg_opportunity_cost_fallback():
+    """No CRM energy signal -> pays up to the day-ahead value (60): price is negative."""
     st = _make_storage(include_crm_signals=False)
     strategy = StorageCrmNegStrategy()
     bids = strategy.calculate_bids(st, _en_cfg("neg"), [(HOUR_START, HOUR_END, None)])
     assert len(bids) == 1
-    assert bids[0]["price"] == pytest.approx(MC_CHG)
+    assert bids[0]["price"] == pytest.approx(-60.0)
 
 
 # ---------------------------------------------------------------------------

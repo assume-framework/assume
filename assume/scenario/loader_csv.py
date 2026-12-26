@@ -392,6 +392,7 @@ def read_grid(network_path: str | Path) -> dict[str, pd.DataFrame | None]:
     network_path = Path(network_path)
     buses = None
     lines = None
+    links = None
     generators = None
     loads = None
     storage_units = None
@@ -401,6 +402,9 @@ def read_grid(network_path: str | Path) -> dict[str, pd.DataFrame | None]:
         buses = pd.read_csv(network_path / "buses.csv", index_col=0)
     if (network_path / "lines.csv").exists():
         lines = pd.read_csv(network_path / "lines.csv", index_col=0)
+    # optional controllable links (e.g. HVDC); AC-only scenarios omit this file
+    if (network_path / "links.csv").exists():
+        links = pd.read_csv(network_path / "links.csv", index_col=0)
     if (network_path / "powerplant_units.csv").exists():
         generators = pd.read_csv(network_path / "powerplant_units.csv", index_col=0)
     if (network_path / "demand_units.csv").exists():
@@ -415,6 +419,7 @@ def read_grid(network_path: str | Path) -> dict[str, pd.DataFrame | None]:
     return {
         "buses": buses,
         "lines": lines,
+        "links": links,
         "generators": generators,
         "loads": loads,
         "storage_units": storage_units,
@@ -740,11 +745,16 @@ def load_config_and_create_forecaster(
             )
     if demand_units is not None:
         for id, demand in demand_units.iterrows():
+            # name of the demand_df column that is planned as negative aFRR energy
+            afrr_profile = demand.get("afrr_profile")
             unit_forecasts[id] = DemandForecaster(
                 index=shared_unit_index,
                 availability=availability.get(id, pd.Series(1.0, index, name=id)),
                 demand=-demand_df[id].abs(),
                 bid_price=get_unit_forecast_column(forecasts_df, id, "bid_price"),
+                afrr_demand=-demand_df[afrr_profile].abs()
+                if isinstance(afrr_profile, str)
+                else None,
                 forecast_algorithms=get_unit_forecast_algorithms(
                     forecast_algorithms, demand
                 ),

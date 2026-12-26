@@ -302,7 +302,9 @@ class _StorageCrmStrategy(MinMaxChargeStrategy):
         flexABLE EOM heuristic and the capacity leg, so the agent is coherent across
         EOM / capacity / energy:
             pos (discharge, supply up): EOM_foresight_avg / efficiency_discharge
-            neg (charge,   absorb down): EOM_foresight_avg * efficiency_charge
+            neg (charge,   absorb down): -EOM_foresight_avg * efficiency_charge
+        A price is what the storage receives. Energy it absorbs has a value, so it is
+        willing to pay for it and the negative bid is below zero.
         """
         if energy_price is not None:
             price = float(energy_price.at[t])
@@ -311,11 +313,17 @@ class _StorageCrmStrategy(MinMaxChargeStrategy):
             if eom_price is not None:
                 eom_avg = self._foresight_average(eom_price, t)
                 if self.direction == "pos":
-                    eff_dis = unit.efficiency_discharge if unit.efficiency_discharge > 0 else 1.0
+                    eff_dis = (
+                        unit.efficiency_discharge
+                        if unit.efficiency_discharge > 0
+                        else 1.0
+                    )
                     price = eom_avg / eff_dis
                 else:
-                    eff_ch = unit.efficiency_charge if unit.efficiency_charge > 0 else 1.0
-                    price = eom_avg * eff_ch
+                    eff_ch = (
+                        unit.efficiency_charge if unit.efficiency_charge > 0 else 1.0
+                    )
+                    price = -eom_avg * eff_ch
             else:
                 mc_sign = 1.0 if self.direction == "pos" else -1.0
                 price = float(unit.calculate_marginal_cost(t, mc_sign))

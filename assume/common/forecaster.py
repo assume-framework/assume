@@ -409,6 +409,8 @@ class DemandForecaster(UnitForecaster):
 
     Attributes:
         demand (ForecastSeries): Forecasted demand (must be negative).
+        afrr_demand (ForecastSeries, optional): Demand that is planned to be covered by
+            negative aFRR energy (must be negative). Used by the carry-over strategies.
     """
 
     def __init__(
@@ -421,6 +423,7 @@ class DemandForecaster(UnitForecaster):
         forecast_algorithms: dict[str, str] = {},
         forecast_registries: dict[str, dict] = None,
         bid_price: ForecastSeries = None,
+        afrr_demand: ForecastSeries = None,
     ):
         super().__init__(
             index=index,
@@ -433,6 +436,11 @@ class DemandForecaster(UnitForecaster):
         self.demand = self._to_series(demand)
         if any(self.demand > 0):
             raise ValidationError(message="demand must be negative", field="demand")
+        self.afrr_demand = None if afrr_demand is None else self._to_series(afrr_demand)
+        if self.afrr_demand is not None and any(self.afrr_demand > 0):
+            raise ValidationError(
+                message="afrr_demand must be negative", field="afrr_demand"
+            )
         # optional hourly willingness to pay; a unit's scalar ``price`` cannot
         # express one. Read by EnergyBidPriceStrategy; None -> marginal cost.
         self.bid_price = None if bid_price is None else self._to_series(bid_price)

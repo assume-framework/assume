@@ -7,6 +7,10 @@ from assume.strategies.advanced_orders import (
     EnergyHeuristicFlexableBlockStrategy,
     EnergyHeuristicFlexableLinkedStrategy,
 )
+from assume.strategies.carry_over import (
+    DemandCrmNegCarryOverStrategy,
+    DemandEnergyCarryOverStrategy,
+)
 from assume.strategies.extended import EnergyNaiveOtcStrategy
 from assume.strategies.flexable import (
     EnergyHeuristicFlexableStrategy,
@@ -79,6 +83,8 @@ bidding_strategies: dict[str, type[BaseStrategy | UnitOperatorStrategy]] = {
     "powerplant_energy_naive": EnergyNaiveStrategy,
     "demand_energy_naive": EnergyNaiveStrategy,
     "demand_energy_bid_price": EnergyBidPriceStrategy,
+    "demand_energy_carry_over": DemandEnergyCarryOverStrategy,
+    "demand_crm_neg_carry_over": DemandCrmNegCarryOverStrategy,
     "powerplant_energy_naive_balancing": EnergyNaiveStrategy,
     "demand_energy_naive_balancing": EnergyNaiveStrategy,
     "demand_energy_heuristic_elastic": EnergyHeuristicElasticStrategy,

@@ -4,23 +4,26 @@
 
 """Extraction/caching helpers for the new-demand-actor EOM/aFRR price-impact analysis.
 
-Reads the per-case batch output archives under ``examples/outputs/<case>/*.tar.gz``
-(gzip, one archive per finished scenario) and the no-actor baseline
-``examples/outputs/steel.tar.zst`` (zstd, all 24 family/year scenarios bundled), and
-caches parsed, aggregated results as pickles under ``examples/outputs/_analysis_cache``
-so re-running the notebook while the batch is still producing archives only does work
-for scenarios that are new since the last run.
+Reads the per-case plain-CSV scenario output directories under
+``examples/outputs/cases_rerun/<case>/<family>_<year>/<family>_<year>_base_case_<year>/``
+(market_meta.csv, market_orders.csv, grid_line_loading.csv) and the no-actor baseline
+``examples/outputs/base_rerun/<family>_<year>/<family>_<year>_base_case_<year>/`` (the
+corrected-base re-run, one output dir per family/year), and caches parsed, aggregated
+results as pickles under ``examples/outputs/_analysis_cache`` so re-running the notebook
+only does work for scenarios that are new since the last run.
 
-Every extraction reads directly out of the tar stream (``tarfile.extractfile`` for the
-gzip archives, ``tar --zstd`` piped straight into pandas for the zstd baseline) --
-nothing multi-gigabyte is ever written to disk.
+Scenario inputs (powerplant/demand units and the grid) are read from
+``examples/inputs/cases_final/<case>/<family>_<year>/``.
+
+The large market_orders.csv of each scenario is streamed in chunks straight off disk --
+nothing multi-gigabyte is ever held in memory at once.
 """
 
 from __future__ import annotations
 
+import contextlib
 import re
 import subprocess
-import tarfile
 from pathlib import Path
 
 import pandas as pd
@@ -29,7 +32,15 @@ NOTEBOOKS_DIR = Path(__file__).resolve().parent
 OUTPUTS_DIR = NOTEBOOKS_DIR.parent / "outputs"
 INPUTS_DIR = NOTEBOOKS_DIR.parent / "inputs"
 CACHE_DIR = OUTPUTS_DIR / "_analysis_cache"
-BASELINE_ARCHIVE = OUTPUTS_DIR / "steel.tar.zst"
+# With-actor scenario outputs live under outputs/cases_rerun/<case>/...; their inputs
+# under inputs/cases_final/<case>/... (both the full-pipeline redo of 2026-12-18).
+CASES_OUTPUT_DIR = OUTPUTS_DIR / "cases_rerun"
+CASE_INPUTS_DIR = INPUTS_DIR / "cases_final"
+# No-actor baseline: the corrected-base re-run (missing sector loads added, OCGT->H2,
+# battery rescale, HVDC links), one plain-CSV output dir per family/year under
+# outputs/base_rerun/. Same demand as the actor scenarios minus the actors themselves.
+BASELINE_CASE = "base_rerun"
+BASELINE_DIR = OUTPUTS_DIR / BASELINE_CASE
 
 FAMILIES = [
     "aktuellepolitiken",
@@ -90,7 +101,7 @@ def pathway_label(family: str, long: bool = False) -> str:
 def case_label(case: str, long: bool = False) -> str:
     """Paper label of a behavioural case.
 
-    ``FokusH2_RN`` -> ``RN\u2013H\u2082`` (long: ``Risk-neutral with Hydrogen Focus\u2013weighted beliefs``);
+    ``FokusH2_RN`` -> ``AN\u2013H\u2082`` (long: ``Ambiguity-neutral with Hydrogen Focus\u2013weighted beliefs``);
     ``WCMean`` -> ``Worst-case mean``; ``WCTail`` -> ``Worst-case ES``. A ``_BID`` suffix (price-setter
     bidding treatment) is shown as `` (PS)`` (long: ``, price-setter``).
     """
@@ -99,7 +110,7 @@ def case_label(case: str, long: bool = False) -> str:
         text = _WC[base][1 if long else 0]
     elif base.endswith("_RN") and base[:-3] in _CASE_PATHWAY:
         key = _CASE_PATHWAY[base[:-3]]
-        text = f"Risk-neutral with {pathway_label(key, True)}\u2013weighted beliefs" if long else f"RN\u2013{pathway_label(key)}"
+        text = f"Ambiguity-neutral with {pathway_label(key, True)}\u2013weighted beliefs" if long else f"AN\u2013{pathway_label(key)}"
     else:
         return case
     if is_bid:
@@ -117,14 +128,17 @@ PRICE_TAKER_CASES = [
     "WCTail",
 ]
 BID_CASES = [f"{c}_BID" for c in PRICE_TAKER_CASES]
-ALL_CASES = PRICE_TAKER_CASES + BID_CASES
+# Price-setter (BID) is NOT part of the study (user decision 2026-12-08); the
+# analysis uses the price-taker (RN) cases only. BID_CASES is kept defined for the
+# case_label helper but is excluded from archive discovery / the panel.
+ALL_CASES = list(PRICE_TAKER_CASES)
 
 # RN cases are risk-neutral and matched to their own market (demand identical across
 # family subfolders, varies only by year); WCMean/WCTail are risk-averse and evaluated
 # against every family.
 RN_CASES = [c for c in PRICE_TAKER_CASES if c not in ("WCMean", "WCTail")]
 
-ARCHIVE_RE = re.compile(r"^(?P<family>.+)_(?P<year>20\d\d)_base_case_(?P=year)\.tar\.gz$")
+COMBO_RE = re.compile(r"^(?P<family>.+)_(?P<year>20\d\d)$")
 
 MARKETS = ["EOM", "CRM_energy_neg"]
 CAPACITY_MARKETS = ["CRM_capacity_pos", "CRM_capacity_neg"]
@@ -154,23 +168,34 @@ def classify_unit(unit_id) -> str | None:
 
 
 def discover_archives() -> pd.DataFrame:
-    """List currently-finished with-actor scenario archives (re-glob each call)."""
+    """List currently-finished with-actor scenario output dirs (re-glob each call).
+
+    Each row's ``path`` is the plain-CSV scenario output directory
+    ``outputs/cases_rerun/<case>/<family>_<year>/<family>_<year>_base_case_<year>/``
+    holding market_meta.csv, market_orders.csv and grid_line_loading.csv. (The name
+    ``discover_archives`` and the ``path`` column are kept so the notebooks and the
+    downstream loaders -- which take an ``archive_path`` argument -- are unchanged.)
+    """
     rows = []
     for case in ALL_CASES:
-        case_dir = OUTPUTS_DIR / case
+        case_dir = CASES_OUTPUT_DIR / case
         if not case_dir.is_dir():
             continue
-        for f in sorted(case_dir.glob("*.tar.gz")):
-            m = ARCHIVE_RE.match(f.name)
-            if not m:
+        for combo_dir in sorted(case_dir.iterdir()):
+            m = COMBO_RE.match(combo_dir.name)
+            if not combo_dir.is_dir() or not m:
+                continue
+            family, year = m["family"], int(m["year"])
+            csv_dir = combo_dir / f"{family}_{year}_base_case_{year}"
+            if not any((csv_dir / f"market_meta.csv{ext}").exists() for ext in ("", ".zst")):
                 continue
             rows.append(
                 {
                     "case": case,
-                    "family": m["family"],
-                    "year": int(m["year"]),
+                    "family": family,
+                    "year": year,
                     "is_bid": case.endswith("_BID"),
-                    "path": f,
+                    "path": csv_dir,
                 }
             )
     return pd.DataFrame(rows, columns=["case", "family", "year", "is_bid", "path"])
@@ -188,66 +213,40 @@ def _cache_path(*parts: str) -> Path:
 
 
 # --------------------------------------------------------------------------- #
-# Baseline (no actors) -- examples/outputs/steel.tar.zst
+# Baseline (no actors) -- examples/outputs/base_rerun/<family>_<year>/...
 # --------------------------------------------------------------------------- #
 
 
+def _baseline_archive_path(family: str, year: int) -> Path:
+    """Per-scenario no-actor baseline output directory (plain CSV), same layout as
+    the actor scenario dirs."""
+    return BASELINE_DIR / f"{family}_{year}" / f"{family}_{year}_base_case_{year}"
+
+
 def _ensure_baseline_cached(cache_ns: str, markets: list[str], force: bool = False) -> None:
-    """Extract+cache market_meta.csv for all 24 baseline scenarios in one pass.
+    """Extract+cache market_meta.csv for each of the 24 no-actor baseline scenarios.
 
-    steel.tar.zst and cement.tar.zst are confirmed demand-identical (0 differing
-    columns), so either works as the no-actor baseline; we use steel.tar.zst.
-
-    Pipes `zstd -dc` into `tarfile` so the 4.8GB archive is decompressed in a
-    single sequential streaming pass (member-by-member via tarfile, not written
-    to disk), rather than re-scanning it once per scenario. Each distinct
-    `cache_ns`/`markets` pair (energy markets, capacity markets, ...) does its
-    own such pass the first time it's needed.
+    The baseline is the corrected-base ``base_rerun``: one plain-CSV output dir per
+    family/year under ``examples/outputs/base_rerun/`` (same layout as the actor
+    scenario dirs), read via ``_open_member``. Each distinct ``cache_ns``/``markets``
+    pair caches its own parsed slice the first time it is needed.
     """
-    missing = {
-        (family, year)
-        for family in FAMILIES
-        for year in YEARS
-        if force or not _cache_path(cache_ns, f"{family}_{year}").exists()
-    }
-    if not missing:
-        return
-    if not BASELINE_ARCHIVE.exists():
-        raise FileNotFoundError(f"baseline archive not found: {BASELINE_ARCHIVE}")
+    import io
 
-    dctx_cmd = ["zstd", "-dc", str(BASELINE_ARCHIVE)]
-    zstd_proc = subprocess.Popen(dctx_cmd, stdout=subprocess.PIPE)
-    try:
-        with tarfile.open(fileobj=zstd_proc.stdout, mode="r|") as tf:
-            for member in tf:
-                if not member.name.endswith("/market_meta.csv"):
-                    continue
-                # member.name like steel/<family>_<year>_base_case_<year>/market_meta.csv
-                sub = member.name.split("/")[1]
-                m = ARCHIVE_RE.match(sub + ".tar.gz")
-                if not m:
-                    continue
-                key = (m["family"], int(m["year"]))
-                if key not in missing:
-                    continue
-                import io
-
-                raw = tf.extractfile(member).read()
-                df = pd.read_csv(io.BytesIO(raw), usecols=META_USECOLS)
-                df = df[df["market_id"].isin(markets)].copy()
-                df["time"] = pd.to_datetime(df["time"])
-                df = df[df["time"] >= _warmup_safe_start(key[1])]
-                df.to_pickle(_cache_path(cache_ns, f"{key[0]}_{key[1]}"))
-                missing.discard(key)
-                if not missing:
-                    break
-    finally:
-        if zstd_proc.stdout:
-            zstd_proc.stdout.close()
-        zstd_proc.wait()
-
-    if missing:
-        raise RuntimeError(f"baseline archive did not contain market_meta.csv for: {sorted(missing)}")
+    for family in FAMILIES:
+        for year in YEARS:
+            cp = _cache_path(cache_ns, f"{family}_{year}")
+            if cp.exists() and not force:
+                continue
+            ap = _baseline_archive_path(family, year)
+            if not ap.exists():
+                raise FileNotFoundError(f"baseline archive not found: {ap}")
+            raw = _open_member(ap, "/market_meta.csv")
+            df = pd.read_csv(io.BytesIO(raw), usecols=META_USECOLS)
+            df = df[df["market_id"].isin(markets)].copy()
+            df["time"] = pd.to_datetime(df["time"])
+            df = df[df["time"] >= _warmup_safe_start(year)]
+            df.to_pickle(cp)
 
 
 def ensure_baseline_meta_cached(force: bool = False) -> None:
@@ -278,16 +277,38 @@ def load_baseline_afrr_energy_price(family: str, year: int) -> pd.DataFrame:
 
 
 # --------------------------------------------------------------------------- #
-# With-actor scenarios -- examples/outputs/<case>/<family>_<year>_base_case_<year>.tar.gz
+# With-actor scenarios -- outputs/cases_rerun/<case>/<family>_<year>/<sim_id>/*.csv
 # --------------------------------------------------------------------------- #
 
 
-def _open_member(archive_path: Path, suffix: str):
-    with tarfile.open(archive_path, "r:gz") as tf:
-        member = next((m for m in tf.getmembers() if m.name.endswith(suffix)), None)
-        if member is None:
-            raise FileNotFoundError(f"{suffix} not found in {archive_path}")
-        return tf.extractfile(member).read()
+def _find_csv(directory: Path, name: str) -> Path:
+    """Path of ``name`` in ``directory``, either plain or zstd-compressed (``.zst``)."""
+    for path in (directory / name, directory / f"{name}.zst"):
+        if path.exists():
+            return path
+    raise FileNotFoundError(f"{name}[.zst] not found in {directory}")
+
+
+@contextlib.contextmanager
+def _open_csv(path: Path):
+    """Binary stream of a CSV; ``.zst`` files are decompressed on the fly by the zstd tool."""
+    if path.suffix != ".zst":
+        with open(path, "rb") as fobj:
+            yield fobj
+        return
+    with subprocess.Popen(["zstd", "-dcq", str(path)], stdout=subprocess.PIPE) as proc:
+        yield proc.stdout
+        # at end of file, surface a corrupt archive instead of returning partial data
+        if not proc.stdout.read(1) and proc.wait() != 0:
+            raise OSError(f"zstd failed on {path}")
+
+
+def _open_member(archive_path: Path, suffix: str) -> bytes:
+    """Read a named CSV (e.g. ``/market_meta.csv``) straight out of a scenario
+    output directory. ``archive_path`` is the plain-CSV dir; ``suffix`` keeps its
+    leading-slash spelling so every caller is unchanged from the old tar layout."""
+    with _open_csv(_find_csv(archive_path, suffix.lstrip("/"))) as fobj:
+        return fobj.read()
 
 
 def _load_actor_meta(
@@ -331,18 +352,15 @@ def load_actor_orders_agg(case: str, family: str, year: int, archive_path: Path)
     if cp.exists():
         return pd.read_pickle(cp)
 
-    with tarfile.open(archive_path, "r:gz") as tf:
-        member = next((m for m in tf.getmembers() if m.name.endswith("/market_orders.csv")), None)
-        if member is None:
-            raise FileNotFoundError(f"market_orders.csv not found in {archive_path}")
-        fobj = tf.extractfile(member)
+    mo = _find_csv(archive_path, "market_orders.csv")
 
-        parts = []
-        # No usecols: some storage-unit rows are written with fewer columns than
-        # the header (a ragged-CSV artifact of ASSUME's output writer, not a
-        # corrupted file -- verified against the raw bytes). Combining usecols
-        # with on_bad_lines hits a pandas C-engine bug (IndexError inside
-        # _concatenate_chunks); reading all columns and subsetting after avoids it.
+    parts = []
+    # No usecols: some storage-unit rows are written with fewer columns than
+    # the header (a ragged-CSV artifact of ASSUME's output writer, not a
+    # corrupted file -- verified against the raw bytes). Combining usecols
+    # with on_bad_lines hits a pandas C-engine bug (IndexError inside
+    # _concatenate_chunks); reading all columns and subsetting after avoids it.
+    with _open_csv(mo) as fobj:
         for chunk in pd.read_csv(fobj, chunksize=1_000_000, on_bad_lines="skip", low_memory=False):
             chunk = chunk[ORDERS_USECOLS]
             chunk = chunk[chunk["market_id"].isin(MARKETS)]
@@ -386,21 +404,18 @@ def load_system_energy_neg_volume(case: str, family: str, year: int, archive_pat
     if cp.exists():
         return pd.read_pickle(cp)
 
-    with tarfile.open(archive_path, "r:gz") as tf:
-        member = next((m for m in tf.getmembers() if m.name.endswith("/market_orders.csv")), None)
-        if member is None:
-            raise FileNotFoundError(f"market_orders.csv not found in {archive_path}")
-        fobj = tf.extractfile(member)
+    mo = _find_csv(archive_path, "market_orders.csv")
 
-        # Supply-side (powerplants reducing output, positive) and demand-side
-        # (existing demand + the new actors, negative) accepted volumes balance
-        # per hour (verified: sum(positive) + sum(negative) ~= 0 to float noise),
-        # since one side's accepted volume is the other's by construction. Sum
-        # just the demand side (negative) so this is the true cleared volume for
-        # the hour, not 2x it from counting both sides of the same trade.
-        parts = []
-        # See load_actor_orders_agg for why usecols is dropped in favor of
-        # reading all columns and subsetting after.
+    # Supply-side (powerplants reducing output, positive) and demand-side
+    # (existing demand + the new actors, negative) accepted volumes balance
+    # per hour (verified: sum(positive) + sum(negative) ~= 0 to float noise),
+    # since one side's accepted volume is the other's by construction. Sum
+    # just the demand side (negative) so this is the true cleared volume for
+    # the hour, not 2x it from counting both sides of the same trade.
+    parts = []
+    # See load_actor_orders_agg for why usecols is dropped in favor of
+    # reading all columns and subsetting after.
+    with _open_csv(mo) as fobj:
         for chunk in pd.read_csv(fobj, chunksize=1_000_000, on_bad_lines="skip", low_memory=False):
             chunk = chunk[SYSTEM_ORDERS_USECOLS]
             chunk = chunk[(chunk["market_id"] == "CRM_energy_neg") & (chunk["accepted_volume"] < 0)]
@@ -615,11 +630,22 @@ CURTAILMENT_SOURCES = ["Wind Offshore", "Wind Onshore", "Solar PV"]
 REDISPATCH_COLUMNS = ["market_id", "start_time", "unit_id", "accepted_volume", "accepted_price"]
 
 
+def _input_dir(case: str, family: str, year: int) -> Path:
+    """Scenario input folder. Actor cases live under cases_final/<case>/<fam>_<yr>;
+    the baseline (case == BASELINE_CASE) has no cases_final folder -- its grid and
+    fleet are the shared base inputs (the actor folders symlink to exactly these),
+    so fall back to inputs/base/<fam>_<yr> when the case folder is absent."""
+    d = CASE_INPUTS_DIR / case / f"{family}_{year}"
+    if not d.is_dir():
+        d = INPUTS_DIR / "base" / f"{family}_{year}"
+    return d
+
+
 def _load_vre_technology_map(case: str, family: str, year: int) -> dict[str, str]:
     """unit name -> {Wind Offshore, Wind Onshore, Solar PV} from that scenario's own
     powerplant_units.csv (technology mix is scenario-specific, not shared across
     cases/years, so this isn't cached at module scope)."""
-    path = INPUTS_DIR / case / f"{family}_{year}" / "powerplant_units.csv"
+    path = _input_dir(case, family, year) / "powerplant_units.csv"
     df = pd.read_csv(path, usecols=["name", "technology"])
     df = df[df["technology"].isin(VRE_TECHNOLOGY_LABEL)]
     return dict(zip(df["name"], df["technology"].map(VRE_TECHNOLOGY_LABEL)))
@@ -643,18 +669,15 @@ def load_redispatch_summary(case: str, family: str, year: int, archive_path: Pat
 
     vre_map = _load_vre_technology_map(case, family, year)
 
-    with tarfile.open(archive_path, "r:gz") as tf:
-        member = next((m for m in tf.getmembers() if m.name.endswith("/market_orders.csv")), None)
-        if member is None:
-            raise FileNotFoundError(f"market_orders.csv not found in {archive_path}")
-        fobj = tf.extractfile(member)
+    mo = _find_csv(archive_path, "market_orders.csv")
 
-        pos_volume = 0.0
-        pos_cost_x_volume = 0.0
-        curtailment_mwh = dict.fromkeys(CURTAILMENT_SOURCES, 0.0)
+    pos_volume = 0.0
+    pos_cost_x_volume = 0.0
+    curtailment_mwh = dict.fromkeys(CURTAILMENT_SOURCES, 0.0)
 
-        # See load_actor_orders_agg for why usecols is dropped in favor of
-        # reading all columns and subsetting after (ragged-row pandas bug).
+    # See load_actor_orders_agg for why usecols is dropped in favor of
+    # reading all columns and subsetting after (ragged-row pandas bug).
+    with _open_csv(mo) as fobj:
         for chunk in pd.read_csv(fobj, chunksize=1_000_000, on_bad_lines="skip", low_memory=False):
             chunk = chunk[REDISPATCH_COLUMNS]
             chunk = chunk[chunk["market_id"] == "redispatch"]
@@ -719,11 +742,8 @@ def load_line_flows(case: str, family: str, year: int, archive_path: Path) -> pd
     cp = _cache_path("line_flows", case, f"{family}_{year}")
     if cp.exists():
         return pd.read_pickle(cp)
-    with tarfile.open(archive_path, "r:gz") as tf:
-        member = next((m for m in tf.getmembers() if m.name.endswith("/grid_line_loading.csv")), None)
-        if member is None:
-            raise FileNotFoundError(f"grid_line_loading.csv not found in {archive_path}")
-        df = pd.read_csv(tf.extractfile(member), usecols=["datetime", "line", "flow_mw"])
+    with _open_csv(_find_csv(archive_path, "grid_line_loading.csv")) as fobj:
+        df = pd.read_csv(fobj, usecols=["datetime", "line", "flow_mw"])
     df["datetime"] = pd.to_datetime(df["datetime"])
     flows = df.pivot_table(index="datetime", columns="line", values="flow_mw", aggfunc="first")
     flows = flows[flows.index >= _warmup_safe_start(year)]
@@ -740,12 +760,9 @@ def load_redispatch_nodal(case: str, family: str, year: int, archive_path: Path)
     cp = _cache_path("redispatch_nodal", case, f"{family}_{year}")
     if cp.exists():
         return pd.read_pickle(cp)
+    mo = _find_csv(archive_path, "market_orders.csv")
     parts = []
-    with tarfile.open(archive_path, "r:gz") as tf:
-        member = next((m for m in tf.getmembers() if m.name.endswith("/market_orders.csv")), None)
-        if member is None:
-            raise FileNotFoundError(f"market_orders.csv not found in {archive_path}")
-        fobj = tf.extractfile(member)
+    with _open_csv(mo) as fobj:
         for chunk in pd.read_csv(fobj, chunksize=1_000_000, on_bad_lines="skip", low_memory=False):
             chunk = chunk[["market_id", "start_time", "node", "accepted_volume"]]
             chunk = chunk[(chunk["market_id"] == "redispatch") & (chunk["accepted_volume"] != 0)].copy()
@@ -765,15 +782,33 @@ def load_redispatch_nodal(case: str, family: str, year: int, archive_path: Path)
 
 
 def load_grid(case: str, family: str, year: int) -> tuple[pd.DataFrame, pd.DataFrame]:
-    d = INPUTS_DIR / case / f"{family}_{year}"
+    """Buses and AC lines of a scenario. Returns only the AC lines (the PTDF network);
+    the controllable HVDC links are loaded separately via ``load_links`` -- see
+    ``build_ptdf`` for why they are not part of this matrix."""
+    d = _input_dir(case, family, year)
     return pd.read_csv(d / "buses.csv"), pd.read_csv(d / "lines.csv", index_col=0)
 
 
-def build_ptdf(buses: pd.DataFrame, lines: pd.DataFrame) -> np.ndarray:
-    """DC power-transfer-distribution matrix (lines x buses), flow sign = bus0 -> bus1.
+def load_links(case: str, family: str, year: int) -> pd.DataFrame:
+    """The scenario's controllable HVDC links (links.csv), or empty if the file is
+    absent. Links are DC and dispatchable, so they do not enter the AC susceptance
+    matrix built by ``build_ptdf``; they act as injections at their endpoint buses.
+    Their redispatch setpoints are not exported by the model, so ``grid_snapshot``
+    reconstructs post-redispatch AC flows from the generation/demand nodal redispatch
+    only (see its docstring)."""
+    f = _input_dir(case, family, year) / "links.csv"
+    if not f.exists():
+        return pd.DataFrame(columns=["name", "bus0", "bus1", "p_nom", "carrier"])
+    return pd.read_csv(f)
 
-    All buses are 380 kV AC and there are no DC links, so susceptance is 1/x.
-    Flow changes from any balanced nodal injection change are PTDF @ d_inj.
+
+def build_ptdf(buses: pd.DataFrame, lines: pd.DataFrame) -> np.ndarray:
+    """DC power-transfer-distribution matrix (AC lines x buses), flow sign = bus0 -> bus1.
+
+    Built from the AC network only: every AC corridor is 380 kV with susceptance 1/x.
+    The controllable HVDC links (``load_links``) are dispatchable rather than passive,
+    so they do not enter this matrix -- they instead appear as injections at their
+    endpoint buses. AC line-flow changes from any balanced injection change are PTDF @ d_inj.
     """
     idx = {b: i for i, b in enumerate(buses["name"])}
     K = np.zeros((len(lines), len(buses)))
@@ -785,31 +820,86 @@ def build_ptdf(buses: pd.DataFrame, lines: pd.DataFrame) -> np.ndarray:
     return (b[:, None] * K) @ np.linalg.pinv(B)
 
 
+def solve_link_relief(base_flow: np.ndarray, S: np.ndarray, cap: np.ndarray, pnom: np.ndarray):
+    """Controllable-DC-link setpoints that minimise the maximum AC line loading.
+
+    The model clears congestion with generation/demand redispatch AND the controllable
+    HVDC links, but only the nodal (gen/demand) part is exported. The links start at zero
+    in the pre-redispatch linear power flow (they are dispatched only inside the redispatch
+    ``optimize``), so the exported pre-flows -- and hence ``base_flow`` = pre + PTDF @ net
+    -- carry no link contribution. Each AC line flow is then ``base_flow + S @ f`` where
+    ``f`` are the link flows (MW, bus0->bus1) and ``S = PTDF @ link_incidence``. We recover
+    a physically valid post-redispatch state by solving the small LP
+
+        min t   s.t.   -t*cap <= base_flow + S f <= t*cap,   -pnom <= f <= pnom
+
+    i.e. the link setting that pushes the worst line as low as possible. Because the model
+    found a feasible redispatch (hard line limits, solver converged) a solution with t<=1
+    exists, so this reconstructs a post state in which congestion is cleared. Returns
+    ``(f_star, post_loading)`` (per-unit |line flow| / cap); falls back to the no-link case
+    if there are no links or SciPy/the solver is unavailable.
+    """
+    n = S.shape[1]
+    if n == 0:
+        return np.zeros(0), np.abs(base_flow) / cap
+    try:
+        from scipy.optimize import linprog
+    except Exception:
+        return np.zeros(n), np.abs(base_flow) / cap
+    c = np.zeros(n + 1); c[-1] = 1.0
+    A = np.vstack([np.hstack([S, -cap[:, None]]), np.hstack([-S, -cap[:, None]])])
+    b = np.concatenate([-base_flow, base_flow])
+    bounds = [(-pnom[k], pnom[k]) for k in range(n)] + [(0, None)]
+    res = linprog(c, A_ub=A, b_ub=b, bounds=bounds, method="highs")
+    if not res.success:
+        return np.zeros(n), np.abs(base_flow) / cap
+    f = res.x[:n]
+    return f, np.abs(base_flow + S @ f) / cap
+
+
 def grid_snapshot(case: str, family: str, year: int, archive_path: Path, ts) -> dict:
     """Line loading before/after redispatch and nodal redispatch for one hour.
 
-    post-redispatch flow = pre-redispatch flow + PTDF @ (net nodal redispatch). Validated
-    on a full scenario: this brings the worst line of every congested hour back to exactly
-    100% loading, while the opposite sign makes it worse.
+    ``pre`` is the exported pre-redispatch loading. ``post`` is the true post-redispatch
+    loading: generation/demand redispatch (PTDF @ net) PLUS the controllable HVDC links,
+    whose setpoints are recovered by ``solve_link_relief`` (the model does not export them).
+    ``post_nodal_only`` is the reconstruction from generation/demand redispatch alone, which
+    on this HVDC grid generally does NOT clear every line -- the gap between it and ``post``
+    is the relief the DC links carry. ``link_flows`` are the recovered link setpoints (MW,
+    bus0->bus1); ``links`` carries the DC corridors so the map can draw them.
     """
     flows = load_line_flows(case, family, year, archive_path)
     rd = load_redispatch_nodal(case, family, year, archive_path)
     buses, lines = load_grid(case, family, year)
+    links = load_links(case, family, year)
     lines = lines.loc[flows.columns]
     cap = lines["s_nom"].to_numpy()
     ts = pd.Timestamp(ts)
     net = rd[rd["start_time"] == ts].set_index("node")["net"].reindex(buses["name"]).fillna(0.0)
-    P = build_ptdf(buses, load_grid(case, family, year)[1])
-    row_idx = load_grid(case, family, year)[1].index.get_indexer(flows.columns)
+    full_lines = load_grid(case, family, year)[1]
+    P = build_ptdf(buses, full_lines)
+    row_idx = full_lines.index.get_indexer(flows.columns)
     pre_flow = flows.loc[ts].to_numpy()
-    post_flow = pre_flow + (P @ net.to_numpy())[row_idx]
-    d = INPUTS_DIR / case / f"{family}_{year}" / "demand_units.csv"
+    base_flow = pre_flow + (P @ net.to_numpy())[row_idx]           # gen/demand redispatch only (signed)
+    # DC-link incidence (buses x links), then line-flow sensitivity S = (PTDF @ incidence)
+    bus_idx = {name: i for i, name in enumerate(buses["name"])}
+    M = np.zeros((len(buses), len(links)))
+    for k, lk in enumerate(links.itertuples(index=False)):
+        M[bus_idx[lk.bus0], k] -= 1.0
+        M[bus_idx[lk.bus1], k] += 1.0
+    S = (P @ M)[row_idx]
+    link_flows, post_loading = solve_link_relief(base_flow, S, cap, links["p_nom"].to_numpy())
+    d = _input_dir(case, family, year) / "demand_units.csv"
     du = pd.read_csv(d, usecols=["technology", "node"])
     plants = {
         "cement": du[du["technology"] == "cement plant da"]["node"].value_counts().to_dict(),
         "steel": du[du["technology"] == "steel plant da"]["node"].value_counts().to_dict(),
     }
     return {
-        "buses": buses, "lines": lines, "pre": np.abs(pre_flow) / cap, "post": np.abs(post_flow) / cap,
+        "buses": buses, "lines": lines, "links": links,
+        "pre": np.abs(pre_flow) / cap,
+        "post": post_loading,
+        "post_nodal_only": np.abs(base_flow) / cap,
+        "link_flows": pd.Series(link_flows, index=links["name"]) if len(links) else pd.Series(dtype=float),
         "net": net, "plants": plants, "ts": ts,
     }

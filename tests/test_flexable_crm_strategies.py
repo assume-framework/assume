@@ -334,6 +334,16 @@ def test_en_neg_must_plus_voluntary():
     assert vol["price"] == pytest.approx(30.0)
 
 
+def test_en_neg_marginal_cost_fallback_without_signal():
+    """No CRM energy signal -> pays up to the saved marginal cost: price is -40."""
+    pp = _make_powerplant(include_crm_signals=False)
+    pp.outputs["energy"][HOUR_START] = 300.0
+    strategy = PowerPlantCrmNegStrategy()
+    bids = strategy.calculate_bids(pp, _en_cfg("neg"), [(HOUR_START, HOUR_END, None)])
+    assert len(bids) == 1
+    assert bids[0]["price"] == pytest.approx(-MC)
+
+
 def test_en_neg_no_bids_at_min_power():
     pp = _make_powerplant(crm_en_neg=30.0)
     pp.outputs["energy"][HOUR_START] = MIN_P

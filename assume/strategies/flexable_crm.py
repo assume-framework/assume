@@ -348,11 +348,17 @@ class _PowerPlantCrmStrategy(MinMaxStrategy):
         energy_price,
         market_config: MarketConfig,
     ) -> float:
-        """CRM energy signal at t, clipped to the band; marginal-cost fallback."""
+        """
+        CRM energy signal at t, clipped to the band; marginal-cost fallback.
+
+        A price is what the unit receives. Upward energy costs fuel, so the unit asks
+        for its marginal cost. Downward energy saves fuel, so the unit is willing to
+        pay its marginal cost: the fallback is negative.
+        """
         if energy_price is not None:
             price = float(energy_price.at[t])
         else:
-            price = float(unit.calculate_marginal_cost(t, base_power))
+            price = self.sign * float(unit.calculate_marginal_cost(t, base_power))
 
         if price >= 0:
             return min(price, market_config.maximum_bid_price)

@@ -27,6 +27,7 @@ class Demand(SupportsMinMax):
         node (str, optional): The node of the unit. Defaults to "node0".
         price (float): The bidding price of the unit.
         location (tuple[float, float]): Geographical location.
+        site_max_power (float): Highest total power of the site in MW (positive). Only used by the carry-over strategies.
         elasticity, elasticity_model, max_price, num_bids: Optional parameters for elastic demand modeling.
     """
 
@@ -79,6 +80,7 @@ class Demand(SupportsMinMax):
 
         self.max_power = max_power
         self.min_power = min_power
+        self.site_max_power = float(kwargs.get("site_max_power") or 0.0)
 
         self.price = FastSeries(index=self.index, value=price)
 

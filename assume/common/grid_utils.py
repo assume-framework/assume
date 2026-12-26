@@ -274,10 +274,19 @@ def read_pypsa_grid(
     def add_lines(network: pypsa.Network, lines: pd.DataFrame) -> None:
         network.add("Line", lines.index, **lines)
 
+    def add_links(network: pypsa.Network, links: pd.DataFrame) -> None:
+        network.add("Link", links.index, **links)
+
     # setup the network
     add_buses(network, grid_dict["buses"])
     add_lines(network, grid_dict["lines"])
     network.add("Carrier", "AC")
+    # optional controllable links (e.g. point-to-point HVDC). Only added when the
+    # scenario provides a non-empty links.csv, so AC-only scenarios are unchanged.
+    links = grid_dict.get("links")
+    if links is not None and not links.empty:
+        network.add("Carrier", "DC")
+        add_links(network, links)
     return network
 
 
