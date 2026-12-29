@@ -752,8 +752,8 @@ def test_zonal_merit_order_forecast__exchange_and_demand_price(index, shared_Fas
     assert list(prices["A"][3:]) == [300] * 4
     # no bids in zone B
     assert "B" not in prices
-    
-    
+
+
 def test_naive_forecast__exchange_imports_are_supply(index, shared_FastIndex):
     """Imports reduce and exports increase the demand of the naive forecasts."""
     market_config = MarketConfig(market_id="EOM")

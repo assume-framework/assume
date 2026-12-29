@@ -13,6 +13,7 @@ import pandas as pd
 from assume.common.fast_pandas import FastIndex, FastSeries
 from assume.common.forecaster import ForecastIndex, ForecastSeries, log_once
 from assume.common.market_objects import MarketConfig, is_renewable
+from assume.common.utils import get_unit_zone
 from assume.markets.clearing_algorithms.simple import clear_merit_order
 from assume.strategies import EnergyHeuristicElasticStrategy
 from assume.units.demand import Demand
@@ -515,32 +516,6 @@ def calculate_naive_renewable_utilisation(
 @lru_cache
 def _log_once(message: str) -> None:
     log.info(message)
-
-
-def get_node_to_zone(config: MarketConfig) -> dict[str, str] | None:
-    """
-    Returns the mapping of the buses of a market to its price zones.
-
-    With a ``zones_identifier`` in the ``param_dict`` of the market, buses are grouped into
-    zones (zonal clearing, as in ``ComplexClearingRole``), otherwise every bus is its own zone
-    (nodal clearing). Returns None if the market has no grid data (single price zone).
-    """
-    grid_data = config.param_dict.get("grid_data") or {}
-    buses = grid_data.get("buses")
-    if buses is None or len(buses) == 0:
-        return None
-    zones_id = config.param_dict.get("zones_identifier")
-    if zones_id and zones_id in buses.columns:
-        return buses[zones_id].to_dict()
-    return {bus: bus for bus in buses.index}
-
-
-def get_unit_zone(unit: BaseUnit, config: MarketConfig) -> str | None:
-    """Price zone of a unit in a market, None if the market has a single price zone."""
-    node_to_zone = get_node_to_zone(config)
-    if node_to_zone is None:
-        return None
-    return node_to_zone.get(unit.node, unit.node)
 
 
 def _merit_order_clearing(
