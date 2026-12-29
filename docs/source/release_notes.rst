@@ -12,6 +12,10 @@ Upcoming Release
   The features in this section are not released yet, but will be part of the next release! To use the features already you have to install the main branch,
   e.g. ``pip install git+https://github.com/assume-framework/assume``
 
+**New Features:**
+- **Zonal price forecast**: Added the price forecast ``price_zonal_merit_order`` (with the preprocess algorithm ``price_unit_zone``), which calculates one merit order per price zone or node of the grid data and provides each unit with the forecast of its zone, instead of one copper-plate forecast for all zones. Elastic and inelastic demand and exchange units are considered with their bid prices; pay-as-bid markets use the volume-weighted average price of accepted supply. Zone forecasts can be given in ``forecast_df`` as ``price_{market_id}_{zone}`` and are saved per zone.
+
+
 0.7.1 - (7th December 2026)
 ============================
 
@@ -62,7 +66,6 @@ Upcoming Release
     - If charging stations are included, charging stations connect to the building/grid and EVs connect to the charging stations through assignment variables.
 
   - **Building-specific flexible electricity-price support**: Added support for ``electricity_price_flex`` in ``BuildingForecaster`` for use with the ``electricity_price_signal`` flexibility measure.
-  - **Zonal price forecast**: Added the price forecast ``price_zonal_merit_order`` (with the preprocess algorithm ``price_unit_zone``), which calculates one merit order per price zone or node of the grid data and provides each unit with the forecast of its zone, instead of one copper-plate forecast for all zones. Price-sensitive demand and exchange units are considered with their bid prices. Zone forecasts can be given in ``forecast_df`` as ``price_{market_id}_{zone}`` and are saved per zone.
   - **Generic Forecasting Interface**: This interface enables to specify different forecast algorithms for preprocess, initialization and update during runtime. They can be specified in the config.yaml or unit csv files. For more information about currently implemented algorithms and how to specify them please read the documentation on Unit forecasts.
   - **Directional transfer capacities in complex clearing**: ``complex_clearing`` can now use asymmetric line limits from ``s_nom_forward`` and ``s_nom_reverse`` instead of assuming the same transfer capacity in both directions. ``s_max_pu`` (defaulting to 1) is still applied to scale the directional limits.
   - **Operator-level forecaster**: Unit operators can now own a ``UnitsOperatorForecaster`` providing their own market price and residual load forecasts (accessible via ``units_operator.forecaster``), instead of reading them from a managed unit. Forecast algorithms can be set per operator via ``forecast_*`` columns in ``unit_operators.csv``, and the portfolio learning strategy now reads its price/residual-load observations from this operator forecaster.

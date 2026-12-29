@@ -527,86 +527,27 @@ def calculate_zonal_merit_order_prices(
     """
     Forecast the market clearing price of every price zone with a merit order per zone.
 
-    The supply of a zone are the power plants (marginal cost, available power) and the
-    imports of the exchange units of the zone, the demand are the demand units (bid price,
-    demand) and the exports of the exchange units. Flows between the zones are not
-    considered. Storages, DSM units and elastic demand units are ignored.
+    Each zone uses the same bids and pricing rules as :func:`calculate_naive_price`,
+    including elastic demand bids and the imports / exports of the exchange units of the zone.
+    For pay-as-bid markets, the forecast is the volume-weighted average price of accepted supply;
+    otherwise, it is the clearing price.
+    Storage units and DSM units are not considered.
 
     Returns:
         dict[str | None, pd.Series]: Price forecast per zone (key None for a market without
         grid data, i.e. a single price zone).
     """
-    if isinstance(index, FastIndex):
-        index = index.as_datetimeindex()
-    num_steps = len(index)
-
     powerplant_units, demand_units, exchange_units, _, _ = sort_units(
         units, config.market_id
     )
-    elastic = [unit for unit in demand_units if is_elastic_demand(unit, config)]
-    if elastic:
-        log.warning(
-            "Elastic demand units are ignored in the zonal merit order price forecast: %s",
-            [unit.id for unit in elastic],
-        )
+    units_by_zone: dict[str | None, list[BaseUnit]] = {}
+    for unit in powerplant_units + demand_units + exchange_units:
+        units_by_zone.setdefault(get_unit_zone(unit, config), []).append(unit)
 
-    def series(values) -> np.ndarray:
-        return np.broadcast_to(np.asarray(values, dtype=float), num_steps)
-
-    # supply and demand bids per zone: lists of (price, volume) arrays over time
-    supply: dict = {}
-    demand: dict = {}
-    for unit in powerplant_units:
-        supply.setdefault(get_unit_zone(unit, config), []).append(
-            (
-                series(unit.marginal_cost),
-                series(unit.max_power * series(unit.forecaster.availability)),
-            )
-        )
-    for unit in demand_units:
-        if unit in elastic:
-            continue
-        demand.setdefault(get_unit_zone(unit, config), []).append(
-            (series(unit.price), np.abs(series(unit.forecaster.demand)))
-        )
-    for unit in exchange_units:
-        zone = get_unit_zone(unit, config)
-        supply.setdefault(zone, []).append(
-            (
-                series(unit.price_import),
-                np.abs(series(unit.forecaster.volume_import)),
-            )
-        )
-        demand.setdefault(zone, []).append(
-            (
-                series(unit.price_export),
-                np.abs(series(unit.forecaster.volume_export)),
-            )
-        )
-
-    def stack(bids: list) -> tuple[np.ndarray, np.ndarray]:
-        if not bids:
-            return np.zeros((0, num_steps)), np.zeros((0, num_steps))
-        prices, volumes = zip(*bids)
-        return np.vstack(prices), np.vstack(volumes)
-
-    prices = {}
-    for zone in supply.keys() | demand.keys():
-        supply_price, supply_volume = stack(supply.get(zone, []))
-        demand_price, demand_volume = stack(demand.get(zone, []))
-        prices[zone] = pd.Series(
-            [
-                clear_merit_order(
-                    supply_price[:, t],
-                    supply_volume[:, t],
-                    demand_price[:, t],
-                    demand_volume[:, t],
-                )[0]
-                for t in range(num_steps)
-            ],
-            index=index,
-        )
-    return prices
+    return {
+        zone: calculate_naive_price(index, tuple(zone_units), config)
+        for zone, zone_units in units_by_zone.items()
+    }
 
 
 def calculate_zonal_merit_order_price(

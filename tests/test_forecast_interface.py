@@ -935,6 +935,36 @@ def test_naive_forecast__elastic_demand_and_exchange(index, shared_FastIndex):
     )
     assert list(price) == [25] * 3 + [60] * 4
 
+    plants[0].node = "north"
+    plants[1].node = "south"
+    elastic_demand.node = "north"
+    zonal_market_config = replace(
+        market_config,
+        param_dict={
+            "zones_identifier": "zone_id",
+            "grid_data": {
+                "buses": pd.DataFrame(
+                    {"zone_id": ["zone_north", "zone_south"]},
+                    index=["north", "south"],
+                ),
+                "lines": pd.DataFrame(),
+            },
+        },
+    )
+    zonal_units = (*plants, elastic_demand)
+    zonal_prices = calculate_zonal_merit_order_prices(
+        shared_FastIndex, zonal_units, zonal_market_config
+    )
+    assert list(zonal_prices["zone_north"]) == [50] * len(index)
+    assert list(zonal_prices["zone_south"]) == [60] * len(index)
+
+    pay_as_bid_config = replace(zonal_market_config, market_mechanism="pay_as_bid")
+    pay_as_bid_prices = calculate_zonal_merit_order_prices(
+        shared_FastIndex, zonal_units, pay_as_bid_config
+    )
+    assert list(pay_as_bid_prices["zone_north"]) == [10] * len(index)
+    assert list(pay_as_bid_prices["zone_south"]) == [60] * len(index)
+
 
 def test_save_unique_forecasts__zonal(tmp_path, market_setup, forecast_setup):
     """Zonal price forecasts are saved per zone (one column per market and zone)."""
