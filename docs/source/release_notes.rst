@@ -12,6 +12,10 @@ Upcoming Release
   The features in this section are not released yet, but will be part of the next release! To use the features already you have to install the main branch,
   e.g. ``pip install git+https://github.com/assume-framework/assume``
 
+**New Features:**
+- **Zonal price forecast**: Added the price forecast ``price_zonal_merit_order`` (with the preprocess algorithm ``price_unit_zone``), which calculates one merit order per price zone or node of the grid data and provides each unit with the forecast of its zone, instead of one copper-plate forecast for all zones. Elastic and inelastic demand and exchange units are considered with their bid prices; pay-as-bid markets use the volume-weighted average price of accepted supply. Zone forecasts can be given in ``forecast_df`` as ``price_{market_id}_{zone}`` and are saved per zone.
+
+
 0.7.1 - (7th December 2026)
 ============================
 

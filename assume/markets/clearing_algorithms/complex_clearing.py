@@ -14,6 +14,7 @@ from pyomo.opt import OptSolver, SolverFactory, TerminationCondition
 from assume.common.market_objects import MarketConfig, MarketProduct, Orderbook
 from assume.common.utils import (
     create_incidence_matrix,
+    get_node_to_zone,
     get_supported_solver_pyomo,
     sum_line_capacities,
 )
@@ -408,17 +409,15 @@ class ComplexClearingRole(MarketRole):
             self.zones_id = self.marketconfig.param_dict.get("zones_identifier")
             self.node_to_zone = None
 
-            # Generate the incidence matrix and set the nodes based on zones or individual buses
+            self.incidence_matrix = create_incidence_matrix(
+                self.lines, buses, zones_id=self.zones_id
+            )
             if self.zones_id:
-                # Zonal Case
-                self.incidence_matrix = create_incidence_matrix(
-                    self.lines, buses, zones_id=self.zones_id
-                )
-                self.nodes = buses[self.zones_id].unique()
-                self.node_to_zone = buses[self.zones_id].to_dict()
+                # Zonal case
+                self.node_to_zone = get_node_to_zone(buses, self.zones_id) or {}
+                self.nodes = pd.Index(self.node_to_zone.values()).unique().to_numpy()
             else:
-                # Nodal Case
-                self.incidence_matrix = create_incidence_matrix(self.lines, buses)
+                # Nodal case
                 self.nodes = buses.index.values
 
             # Pre-compute directional capacities for use in the clearing constraints

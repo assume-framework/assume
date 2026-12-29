@@ -13,6 +13,7 @@ import pandas as pd
 from assume.common.fast_pandas import FastIndex, FastSeries
 from assume.common.forecaster import ForecastIndex, ForecastSeries, log_once
 from assume.common.market_objects import MarketConfig, is_renewable
+from assume.common.utils import get_unit_zone
 from assume.markets.clearing_algorithms.simple import clear_merit_order
 from assume.strategies import EnergyHeuristicElasticStrategy
 from assume.units.demand import Demand
@@ -512,8 +513,79 @@ def calculate_naive_renewable_utilisation(
     return renewable_utilisation
 
 
+@lru_cache
+def _log_once(message: str) -> None:
+    log.info(message)
+
+
+@lru_cache
+def calculate_zonal_merit_order_prices(
+    index: ForecastIndex,
+    units: list[BaseUnit],
+    config: MarketConfig,
+) -> dict[str | None, pd.Series]:
+    """
+    Forecast the market clearing price of every price zone with a merit order per zone.
+
+    Each zone uses the same bids and pricing rules as :func:`calculate_naive_price`,
+    including elastic demand bids and the imports / exports of the exchange units of the zone.
+    For pay-as-bid markets, the forecast is the volume-weighted average price of accepted supply;
+    otherwise, it is the clearing price.
+    Storage units and DSM units are not considered.
+
+    Returns:
+        dict[str | None, pd.Series]: Price forecast per zone (key None for a market without
+        grid data, i.e. a single price zone).
+    """
+    powerplant_units, demand_units, exchange_units, _, _ = sort_units(
+        units, config.market_id
+    )
+    units_by_zone: dict[str | None, list[BaseUnit]] = {}
+    for unit in powerplant_units + demand_units + exchange_units:
+        units_by_zone.setdefault(get_unit_zone(unit, config), []).append(unit)
+
+    return {
+        zone: calculate_naive_price(index, tuple(zone_units), config)
+        for zone, zone_units in units_by_zone.items()
+    }
+
+
+def calculate_zonal_merit_order_price(
+    index: ForecastIndex,
+    units: list[BaseUnit],
+    config: MarketConfig,
+    preprocess_information=None,
+) -> ForecastSeries:
+    """
+    Price forecast of the price zone of a unit, from a merit order per zone.
+
+    The zone of the unit has to be determined in the preprocess step
+    (``preprocess_price: price_unit_zone``). The prices of all zones are calculated once
+    (see :func:`calculate_zonal_merit_order_prices`). Forecasters without a unit (e.g. of unit
+    operators) fall back to the naive price forecast of the whole market.
+    """
+    zone_information = (preprocess_information or {}).get(config.market_id)
+    if zone_information is None:
+        _log_once(
+            "price_zonal_merit_order: forecaster without zone information (forecasters of "
+            "unit operators, or units without 'preprocess_price: price_unit_zone') use the "
+            "naive price forecast of the whole market"
+        )
+        return calculate_naive_price(index, units, config, None)
+    if zone_information.get("given") is not None:
+        return zone_information["given"]
+
+    prices = calculate_zonal_merit_order_prices(index, units, config)
+    zone = zone_information["zone"]
+    if zone not in prices:
+        # no bids in the zone of the unit
+        return calculate_naive_price(index, units, config, None)
+    return prices[zone]
+
+
 forecast_algorithms = {
     "price_naive_forecast": calculate_naive_price,
+    "price_zonal_merit_order": calculate_zonal_merit_order_price,
     "price_default_test": lambda index, *args: {
         "EOM": FastSeries(index=index, value=50)
     },
@@ -555,8 +627,38 @@ def prepare_unit_specific_residual_load_forecasts(
     return preprocess_information
 
 
+def prepare_unit_zone(
+    index: ForecastIndex,
+    units: list[BaseUnit],
+    market_configs: list[MarketConfig],
+    forecast_df: ForecastSeries = None,
+    initializing_unit: BaseUnit = None,
+) -> dict[str, dict] | None:
+    """
+    Determines the price zone of the initializing unit in every market.
+
+    A price forecast of the zone can be given in ``forecast_df`` as column
+    ``price_{market_id}_{zone}``, it is then used instead of the calculated one.
+
+    Returns:
+        dict[str, dict] | None: ``{market_id: {"zone": zone, "given": series or None}}``,
+        None for forecasters without a unit (e.g. of unit operators).
+    """
+    if initializing_unit is None:
+        return None
+    zones = {}
+    for config in market_configs:
+        zone = get_unit_zone(initializing_unit, config)
+        given = None
+        if forecast_df is not None and zone is not None:
+            given = forecast_df.get(f"price_{config.market_id}_{zone}")
+        zones[config.market_id] = {"zone": zone, "given": given}
+    return zones
+
+
 forecast_preprocess_algorithms = {
     "price_default": default_preprocess,
+    "price_unit_zone": prepare_unit_zone,
     "residual_load_default": default_preprocess,
     "residual_load_prepare_multiple": prepare_unit_specific_residual_load_forecasts,
     "congestion_signal_default": default_preprocess,

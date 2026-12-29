@@ -21,8 +21,10 @@ from assume.common.utils import (
     aggregate_step_amount,
     convert_ramp_to_timestep,
     convert_to_rrule_freq,
+    create_incidence_matrix,
     datetime2timestamp,
     get_available_products,
+    get_node_to_zone,
     get_products_index,
     get_supported_solver_pyomo,
     initializer,
@@ -735,6 +737,27 @@ def test_sum_line_capacities_zonal_aggregation():
     assert result.at["Z1_Z1", "cap_forward"] == 100.0
     assert result.at["Z1_Z2", "cap_forward"] == 50.0
     assert result.at["Z2_Z2", "cap_forward"] == 50.0
+
+
+def test_node_zone_mapping_is_shared_with_incidence_matrix():
+    buses = pd.DataFrame({"zone_id": ["Z1", "Z1", "Z2"]}, index=["B1", "B2", "B3"])
+    lines = pd.DataFrame(
+        {"bus0": ["B1", "B2"], "bus1": ["B2", "B3"]}, index=["L1", "L2"]
+    )
+
+    assert get_node_to_zone(buses, "zone_id") == {
+        "B1": "Z1",
+        "B2": "Z1",
+        "B3": "Z2",
+    }
+    assert get_node_to_zone(buses) == {"B1": "B1", "B2": "B2", "B3": "B3"}
+    assert get_node_to_zone(None) is None
+
+    incidence = create_incidence_matrix(lines, buses, zones_id="zone_id")
+    assert list(incidence.index) == ["Z1", "Z2"]
+    assert incidence.loc["Z1", "L1"] == 0
+    assert incidence.loc["Z1", "L2"] == -1
+    assert incidence.loc["Z2", "L2"] == 1
 
 
 def test_sum_line_capacities_aggregates_s_max_pu_by_capacity_weight():

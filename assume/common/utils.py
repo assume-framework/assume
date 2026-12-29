@@ -23,10 +23,10 @@ import pandas as pd
 import yaml
 from pyomo.opt import check_available_solvers
 
-from assume.common.base import BaseStrategy, LearningStrategy
+from assume.common.base import BaseStrategy, BaseUnit, LearningStrategy
 from assume.common.exceptions import AssumeException
 from assume.common.fast_pandas import FastSeries
-from assume.common.market_objects import MarketProduct, Orderbook
+from assume.common.market_objects import MarketConfig, MarketProduct, Orderbook
 
 logger = logging.getLogger(__name__)
 
@@ -565,13 +565,12 @@ def adjust_unit_operator_for_learning(
 
 
 def create_incidence_matrix(lines, buses, zones_id=None):
-    # Determine nodes based on whether we're working with zones or individual buses
-    if zones_id:
-        nodes = buses[zones_id].unique()  # Use zones as nodes
-        node_mapping = buses[zones_id].to_dict()  # Map bus IDs to zones
+    node_mapping = get_node_to_zone(buses, zones_id)
+    if node_mapping is None:
+        nodes = buses.index.values
+        node_mapping = {}
     else:
-        nodes = buses.index.values  # Use buses as nodes
-        node_mapping = {bus: bus for bus in nodes}  # Identity mapping for buses
+        nodes = pd.Index(node_mapping.values()).unique().to_numpy()
 
     # Use the line indices as columns for the incidence matrix
     line_indices = lines.index.values
@@ -602,6 +601,27 @@ def create_incidence_matrix(lines, buses, zones_id=None):
 
     # Return the incidence matrix as a Data
     return incidence_matrix
+
+
+def get_node_to_zone(
+    buses: pd.DataFrame | None, zones_id: str | None = None
+) -> dict[str, str] | None:
+    """Return a bus-to-zone map, or an identity map when clearing is nodal."""
+    if buses is None or len(buses) == 0:
+        return None
+    if zones_id and zones_id in buses.columns:
+        return buses[zones_id].to_dict()
+    return {bus: bus for bus in buses.index}
+
+
+def get_unit_zone(unit: BaseUnit, config: MarketConfig) -> str | None:
+    """Price zone of a unit in a market, None if the market has a single price zone."""
+    grid_data = config.param_dict.get("grid_data") or {}
+    buses = grid_data.get("buses")
+    node_to_zone = get_node_to_zone(buses, config.param_dict.get("zones_identifier"))
+    if node_to_zone is None:
+        return None
+    return node_to_zone.get(unit.node, unit.node)
 
 
 def sum_line_capacities(
