@@ -22,8 +22,10 @@ clearing_mechanisms: dict[str, MarketRole] = {
 try:
     from .redispatch import RedispatchMarketRole
     from .nodal_clearing import NodalClearingRole
+    from .euphemia_like import EuphemiaLikeRole
 
     clearing_mechanisms["redispatch"] = RedispatchMarketRole
     clearing_mechanisms["nodal_clearing"] = NodalClearingRole
+    clearing_mechanisms["euphemia-like"] = EuphemiaLikeRole
 except ImportError:
     pass
