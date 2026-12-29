@@ -13,7 +13,6 @@ from pandas._testing import assert_series_equal
 
 from assume.common.fast_pandas import FastIndex, FastSeries
 from assume.common.forecast_algorithms import (
-    _merit_order_clearing,
     calculate_naive_congestion_signal,
     calculate_naive_price,
     calculate_naive_renewable_utilisation,
@@ -591,37 +590,6 @@ def initialize_zonal(forecast_setup, market_configs, forecast_df=None):
         unit.forecaster.forecast_algorithms = dict(ZONAL_ALGORITHMS)
         unit.forecaster.initialize(units, market_configs, forecast_df, unit)
     return {unit.id: list(unit.forecaster.price["EOM"]) for unit in units}
-
-
-@pytest.mark.parametrize(
-    "supply, demand, expected",
-    [
-        # the second supply bid is partially accepted
-        ([(10, 100), (50, 100)], [(3000, 150)], 50),
-        # scarcity: the demand bid is not fully served
-        ([(10, 100), (50, 100)], [(3000, 250)], 3000),
-        # demand and supply are equal: the last accepted supply bid sets the price
-        ([(10, 100), (50, 100)], [(3000, 100)], 10),
-        # price-sensitive demand is partially served and sets the price
-        ([(10, 100), (50, 100)], [(3000, 80), (30, 50)], 30),
-        # supply exhausted, price-sensitive demand is not served
-        ([(10, 100)], [(3000, 100), (30, 50)], 30),
-        # price-sensitive demand below all supply bids is not served
-        ([(40, 100)], [(3000, 50), (30, 50)], 40),
-        # no demand: the cheapest supply bid sets the price
-        ([(40, 100), (20, 100)], [], 20),
-        # no supply: the highest demand bid sets the price
-        ([], [(3000, 50), (30, 50)], 3000),
-    ],
-)
-def test_merit_order_clearing(supply, demand, expected):
-    def arrays(bids):
-        return (
-            np.array([price for price, _ in bids], dtype=float),
-            np.array([volume for _, volume in bids], dtype=float),
-        )
-
-    assert _merit_order_clearing(*arrays(supply), *arrays(demand)) == expected
 
 
 def test_zonal_merit_order_forecast__single_zone_equals_naive(

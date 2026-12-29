@@ -518,75 +518,6 @@ def _log_once(message: str) -> None:
     log.info(message)
 
 
-def _merit_order_clearing(
-    supply_price: np.ndarray,
-    supply_volume: np.ndarray,
-    demand_price: np.ndarray,
-    demand_volume: np.ndarray,
-) -> float:
-    """
-    Uniform price of one time step from supply and demand bids (all volumes positive).
-
-    The traded volume is the largest volume at which the price of the supply step does not
-    exceed the price of the demand step. The price is set by the bid which is only partially
-    accepted at this volume: a supply bid, or a demand bid (e.g. price-sensitive demand or
-    scarcity, if the supply is not sufficient). If both marginal bids are fully accepted, the
-    last accepted supply bid sets the price (as in the naive forecast). Without demand the price
-    is set by the cheapest supply bid.
-    """
-    supply = supply_volume > 0
-    supply_price, supply_volume = supply_price[supply], supply_volume[supply]
-    demand = demand_volume > 0
-    demand_price, demand_volume = demand_price[demand], demand_volume[demand]
-
-    if len(demand_price) == 0:
-        return float(supply_price.min()) if len(supply_price) else 0.0
-    if len(supply_price) == 0:
-        return float(demand_price.max())
-
-    supply_order = np.argsort(supply_price, kind="stable")
-    supply_price = supply_price[supply_order]
-    cum_supply = np.cumsum(supply_volume[supply_order])
-    demand_order = np.argsort(-demand_price, kind="stable")
-    demand_price = demand_price[demand_order]
-    cum_demand = np.cumsum(demand_volume[demand_order])
-
-    # the price steps just below each candidate volume decide whether it is traded
-    candidates = np.concatenate((cum_supply, cum_demand))
-    supply_step = np.searchsorted(cum_supply, candidates - 1e-9)
-    demand_step = np.searchsorted(cum_demand, candidates - 1e-9)
-    step_supply_price = np.where(
-        supply_step < len(supply_price),
-        supply_price[np.minimum(supply_step, len(supply_price) - 1)],
-        np.inf,
-    )
-    step_demand_price = np.where(
-        demand_step < len(demand_price),
-        demand_price[np.minimum(demand_step, len(demand_price) - 1)],
-        -np.inf,
-    )
-    traded = candidates[step_supply_price <= step_demand_price]
-    volume = traded.max() if len(traded) else 0.0
-    if volume <= 0:
-        return float(supply_price[0])
-
-    # marginal bids: the steps which contain the last traded MWh
-    supply_step = np.searchsorted(cum_supply, volume - 1e-9)
-    demand_step = np.searchsorted(cum_demand, volume - 1e-9)
-    supply_partial = cum_supply[supply_step] > volume + 1e-9
-    demand_partial = demand_step < len(cum_demand) and (
-        cum_demand[demand_step] > volume + 1e-9
-    )
-    if demand_partial and not supply_partial:
-        return float(demand_price[demand_step])
-    if not supply_partial and not demand_partial and demand_step + 1 < len(cum_demand):
-        # demand bids remain unserved after a fully accepted demand bid: the next demand
-        # bid sets the price if the supply is exhausted (scarcity)
-        if supply_step + 1 >= len(cum_supply):
-            return float(demand_price[demand_step + 1])
-    return float(supply_price[supply_step])
-
-
 @lru_cache
 def calculate_zonal_merit_order_prices(
     index: ForecastIndex,
@@ -665,12 +596,12 @@ def calculate_zonal_merit_order_prices(
         demand_price, demand_volume = stack(demand.get(zone, []))
         prices[zone] = pd.Series(
             [
-                _merit_order_clearing(
+                clear_merit_order(
                     supply_price[:, t],
                     supply_volume[:, t],
                     demand_price[:, t],
                     demand_volume[:, t],
-                )
+                )[0]
                 for t in range(num_steps)
             ],
             index=index,
