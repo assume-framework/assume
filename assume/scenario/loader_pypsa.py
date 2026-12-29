@@ -214,8 +214,8 @@ if __name__ == "__main__":
     world = World(database_uri=db_uri)
     scenario = "world_pypsa"
     study_case = "scigrid_de"
-    # "pay_as_clear", "redispatch" or "nodal"
-    market_mechanism = "complex_clearing"
+    # "pay_as_clear", "redispatch" or "nodal_clearing"
+    market_mechanism = "nodal_clearing"
 
     match study_case:
         case "ac_dc_meshed":

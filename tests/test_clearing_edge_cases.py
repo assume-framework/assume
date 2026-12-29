@@ -72,8 +72,7 @@ def test_supply_and_demand_curves_horizontal_overlap():
         - gen1: volume = 100, price = 0
         - gen2: volume = 100, price = 10
     The dem2 bid and gen2 bid overlap horizontally at 10€ between 100MW and 120MW.
-    SimpleClearing should clear at 10€ with 120MW.
-    ComplexClearing should clear at 10€ with 100MW (no volume maximization postprocessing step).
+    Both clearings should clear at 10€ with 120MW, as the volume is maximized.
     """
     orderbook = extend_orderbook(products, -60, 20)
     orderbook = extend_orderbook(products, -60, 10, orderbook)
@@ -101,15 +100,15 @@ def test_supply_and_demand_curves_horizontal_overlap():
     accepted, rejected, meta, flows = mr_complex_pac.clear(orderbook_copy, products)
     assert meta[0]["demand_volume"] > 0
     assert meta[0]["price"] > 0
-    assert len(accepted) == 3
-    assert len(rejected) == 2
-    assert meta[0]["supply_volume"] == 100
-    assert meta[0]["demand_volume"] == 100
+    assert len(accepted) == 4
+    assert len(rejected) == 1
+    assert meta[0]["supply_volume"] == 120
+    assert meta[0]["demand_volume"] == 120
     assert meta[0]["price"] == 10
     assert accepted[0]["volume"] == -60
     assert accepted[1]["volume"] == -60
     assert accepted[0]["accepted_volume"] == -60
-    assert accepted[1]["accepted_volume"] == -40
+    assert accepted[1]["accepted_volume"] == -60
 
 
 def test_supply_and_demand_curves_full_horizontal_overlap():
@@ -129,8 +128,7 @@ def test_supply_and_demand_curves_full_horizontal_overlap():
         - gen1: volume = 700, price = 100
         - gen2: volume = 300, price = 200
     The dem2 bid and gen2 bid fully overlap horizontally at 200€, and the next orders should not be accepted.
-    SimpleClearing should clear at 200€ with 1000MW.
-    ComplexClearing should clear at 200€ with 700MW (no volume maximization postprocessing step).
+    Both clearings should clear at 200€ with 1000MW, as the volume is maximized.
     """
     orderbook = extend_orderbook(products, -700, 3000)
     orderbook = extend_orderbook(products, -300, 200, orderbook)
@@ -158,10 +156,10 @@ def test_supply_and_demand_curves_full_horizontal_overlap():
     accepted, rejected, meta, flows = mr_complex_pac.clear(orderbook_copy, products)
     assert meta[0]["demand_volume"] > 0
     assert meta[0]["price"] > 0
-    assert len(accepted) == 2
-    assert len(rejected) == 3
-    assert meta[0]["supply_volume"] == 700
-    assert meta[0]["demand_volume"] == 700
+    assert len(accepted) == 4
+    assert len(rejected) == 1
+    assert meta[0]["supply_volume"] == 1000
+    assert meta[0]["demand_volume"] == 1000
     assert meta[0]["price"] == 200
 
 
@@ -183,7 +181,7 @@ def test_supply_and_demand_curves_vertical_overlap():
     Supply and demand curves intersect at volume 100MW from 10€ to 12€.
     SimpleClearing should clear at 10€ with 100MW, as dem2 would pay more than gen1,
     so a price of 8€ would paradoxically reject dem2.
-    ComplexClearing should clear at 10€ with 100MW too.
+    ComplexClearing should clear at 11€ with 100MW, the middle of the range.
     (Any price between 10€ and 12€ is correct in reality.)
     """
     orderbook = extend_orderbook(products, -100, 20)
@@ -214,7 +212,7 @@ def test_supply_and_demand_curves_vertical_overlap():
     assert len(rejected) == 2
     assert meta[0]["supply_volume"] == 100
     assert meta[0]["demand_volume"] == 100
-    assert meta[0]["price"] == 10  # next demand bid sets price
+    assert meta[0]["price"] == 11  # next demand bid sets price
     assert accepted[0]["volume"] == -100
     assert accepted[0]["accepted_volume"] == -100
 
@@ -283,7 +281,7 @@ def test_supply_and_demand_curves_full_vertical_overlap():
         - gen1: volume = 800, price = 10
         - gen2: volume = 200, price = 20
     Supply and demand curves fully overlap at volume 800MW from 10€ to 20€.
-    SimpleClearing should clear at 10€ with 800MW, ComplexClearing should clear at 10€ with 800MW too.
+    SimpleClearing should clear at 10€ with 800MW, ComplexClearing at 15€, the middle of the range.
     (but any price between 10€ and 20€ is correct in reality).
     """
     orderbook = extend_orderbook(products, -700, 300)
@@ -317,7 +315,7 @@ def test_supply_and_demand_curves_full_vertical_overlap():
     assert len(rejected) == 2
     assert meta[0]["supply_volume"] == 800
     assert meta[0]["demand_volume"] == 800
-    assert meta[0]["price"] == 10
+    assert meta[0]["price"] == 15
     assert accepted[0]["volume"] == -700
     assert accepted[0]["accepted_volume"] == -700
     assert accepted[1]["volume"] == -100
@@ -433,7 +431,8 @@ def test_supply_and_demand_no_overlap_and_volume_at_supply_and_demand_curve_step
         - dem3: volume = -50, price = 10
         - gen1: volume = 100, price = 0
     Supply and demand curves do not overlap and supply is scarce.
-    Both clearings clear at 10€, as dem3 is the first demand bid not served and would pay more than gen1.
+    SimpleClearing clears at 10€, as dem3 is the first demand bid not served and would pay more than gen1.
+    ComplexClearing clears at 15€, the middle of the range.
     (Any price between 10€ and 20€ is correct in reality.)
     """
     next_opening = simple_dayahead_auction_config.opening_hours.after(
@@ -464,7 +463,7 @@ def test_supply_and_demand_no_overlap_and_volume_at_supply_and_demand_curve_step
     assert len(rejected) == 1
     assert meta[0]["supply_volume"] == 100
     assert meta[0]["demand_volume"] == 100
-    assert meta[0]["price"] == 10
+    assert meta[0]["price"] == 15
 
 
 def test_supply_and_demand_curves_no_trade_supply_too_expensive():
@@ -474,8 +473,8 @@ def test_supply_and_demand_curves_no_trade_supply_too_expensive():
         - gen1: volume = 100, price = 200
     All supply is more expensive than the demand, so nothing is traded.
     SimpleClearing (pay as clear and pay as bid) reports 200€, the price of the next MWh,
-    ComplexClearing reports 200€ too.
-    (Any price between 100€ and 200€ is correct in reality, the solver returns 200€.)
+    ComplexClearing reports 150€, the middle of the range.
+    (Any price between 100€ and 200€ is correct in reality.)
 
     NOTE: Rejected orders receive the price of the next MWh in SimpleClearing, which learning
     strategies use for their opportunity cost (ComplexClearing sets the accepted_price of
@@ -520,7 +519,7 @@ def test_supply_and_demand_curves_no_trade_supply_too_expensive():
     assert len(accepted) == 0
     assert len(rejected) == 2
     assert meta[0]["demand_volume"] == 0
-    assert meta[0]["price"] == 200
+    assert meta[0]["price"] == 150
     assert all(order["accepted_price"] == 0 for order in rejected)
 
 

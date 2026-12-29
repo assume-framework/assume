@@ -41,6 +41,8 @@ dependencies = [
     "psycopg[binary] >= 3.3.6",
     "pyyaml >=6.0",
     "pyomo >=6.8.0",
+    "linopy >=0.10.1",
+    "scipy",
     "xarray",
     "highspy",
     "termaid >=0.10.0",

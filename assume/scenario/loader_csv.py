@@ -454,6 +454,27 @@ def read_grid(network_path: str | Path) -> dict[str, pd.DataFrame | None]:
     }
 
 
+def read_exchange_limits(file_path: str | Path) -> pd.DataFrame:
+    """
+    Read transfer capacities or the critical network elements of a flow-based region.
+
+    Args:
+        file_path (str | Path): The csv file. See ``ComplexClearingRole`` for the columns.
+
+    Returns:
+        pd.DataFrame: The table, with naive UTC times in the column ``datetime``.
+    """
+    # names of critical elements are text, e.g. "NA" or "001"
+    table = pd.read_csv(
+        file_path, dtype={"cnec": str}, keep_default_na=False, na_values=[""]
+    )
+    if "datetime" in table:
+        # naive datetimes are UTC
+        time = pd.to_datetime(table["datetime"], utc=True, format="ISO8601")
+        table["datetime"] = time.dt.tz_localize(None)
+    return table
+
+
 def add_units(
     units_df: pd.DataFrame,
     unit_type: str,
@@ -1087,6 +1108,16 @@ def setup_world(
         if "network_path" in market_config.param_dict.keys():
             grid_data = read_grid(market_config.param_dict["network_path"])
             market_config.param_dict["grid_data"] = grid_data
+        if market_config.param_dict.get("atc_path"):
+            market_config.param_dict["atc_data"] = read_exchange_limits(
+                market_config.param_dict["atc_path"]
+            )
+        regions = market_config.param_dict.get("flow_based_regions")
+        if regions:
+            market_config.param_dict["flow_based_data"] = {
+                name: read_exchange_limits(region["file_path"])
+                for name, region in regions.items()
+            }
 
         operator_id = str(market_params["operator"])
         if operator_id not in world.market_operators:

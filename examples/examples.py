@@ -78,11 +78,6 @@ available_examples = {
         "scenario": "example_01i",
         "study_case": "base",
     },
-    # example_01j shows how to use the new uni-directional line limits feature
-    "uni_directional_line_limits": {
-        "scenario": "example_01j",
-        "study_case": "zonal_case",
-    },
     #
     # DRL references case for learning advancement testing
     "small_learning_1": {"scenario": "example_02a", "study_case": "base"},
@@ -117,6 +112,10 @@ available_examples = {
     },
     # redispatch example
     "redisp_3_nodes": {"scenario": "example_04a", "study_case": "base"},
+    #
+    # European day-ahead auction with transfer capacities and a flow-based region
+    # example_05a is used in the tutorial notebook #12: European day-ahead market
+    "eu_day_ahead": {"scenario": "example_05a", "study_case": "day_ahead"},
 }
 
 

@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: ASSUME Developers
+#
+# SPDX-License-Identifier: MIT
+
+# Day-ahead market of six zones for a winter day: Belgium, Germany/Luxembourg, France and the
+# Netherlands in a flow-based region, Spain and western Denmark (DK1) connected to it.
+# All data is invented.
+day_ahead:
+  start_date: 2027-01-11 10:00
+  end_date: 2027-01-13 00:00
+  time_step: 15min
+  save_frequency_hours: 48
+
+  markets_config:
+    DAM:
+      operator: market_coupling
+      product_type: energy
+      products:
+        - duration: 15min
+          count: 96
+          first_delivery: 14h
+      opening_frequency: 24h
+      opening_duration: 1h          # cleared at 11:00 UTC, 12:00 in Central Europe
+      volume_unit: MW
+      volume_tick: 0.1
+      price_tick: 0.01
+      maximum_bid_volume: 100000
+      maximum_bid_price: 4000
+      minimum_bid_price: -500
+      price_unit: EUR/MWh
+      market_mechanism: complex_clearing
+      additional_fields:
+        - bid_type
+        - node
+        - min_acceptance_ratio
+        - parent_bid_id
+      param_dict:
+        log_flows: true
+        atc_path: atcs.csv          # transfer capacities in both directions of each border
+        flow_based_regions:
+          core:
+            file_path: core.csv     # critical network elements with margin and PTDFs
+            virtual_hubs:           # ends of direct current lines and external borders
+              DE_LU->BE: ALDE       # ALEGrO, end in Germany
+              BE->DE_LU: ALBE       # ALEGrO, end in Belgium
+              DE_LU->DK1: DE_DK1_VH
+              NL->DK1: NL_DK1_COBRA

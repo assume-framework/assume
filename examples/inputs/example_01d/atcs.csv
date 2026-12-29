@@ -1,0 +1,2 @@
+north_1->south,south->north_1,north_2->south,south->north_2,north_1->north_2,north_2->north_1
+5000,3000,4500,3500,4000,3000

@@ -38,6 +38,7 @@ Here, a description of all options and the usage is given.
 The `opening_hours` is a recurrence rule which defines when the market is open.
 The `opening_duration` is a timedelta which defines how long the market is open. This can be used to leave time for negotiation in the agents.
 The `market_mechanism` is the name of the clearing method used for this market, and is mapped to the actual clearing_function in the initialization.
+Its own options are part of the `param_dict`. For `complex_clearing`, these are e.g. the solver, the accepted gap and the network. They are listed in :py:class:`assume.markets.clearing_algorithms.complex_clearing.ComplexClearingRole`, and :ref:`network_setups` shows how to connect zones with transfer capacities and `flow_based_regions`.
 The `minimum_bid_price`, `maximum_bid_price` and `maximum_bid_volume` are constraints for bids. All Bids of the sent orderbook are rejected and not considered for clearing if one or more are not in these bounds.
 An agent receives a "Rejected" message if this is the case.
 The `additional_fields` is a list of additional fields which are used to base the bid on.

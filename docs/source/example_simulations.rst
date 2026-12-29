@@ -47,15 +47,12 @@ Overview of Example Simulations
    * - small_with_nodal_clearing‡
      - example_01d
      - Features nodal market clearing.
-   * - small_with_zonal_clearing‡
+   * - small_with_zonal_clearing
      - example_01d
-     - Implements zonal market clearing.
+     - Implements zonal market clearing with different transfer capacities in both directions.
    * - small_with_portfolio_strategy‡
      - example_01i
      - Showcases how to define one of our portfolio strategies.
-   * - small_with_directional_zonal_clearing‡
-     - example_01j
-     - Demonstrates complex clearing with directional transfer capacities between zones.
    * - market_study_eom
      - example_01f
      - Showcases comparison of single market to multi market. Case 1 in [3]_
@@ -89,6 +86,9 @@ Overview of Example Simulations
    * - large_2021_rl†
      - example_03b
      - Full-year 2021 German market simulation with reinforcement learning with modified power plants list. [1]_
+   * - eu_day_ahead
+     - example_05a
+     - Day-ahead auction of six European zones with transfer capacities, a flow-based region, block and linked orders. All data is invented.
 
 .. list-table::
    :widths: 5 95
@@ -229,7 +229,7 @@ The following table provides a more in-depth look at key examples, highlighting 
      - Various
      - Yes
      - Requires network install
-   * - small_with_zonal_clearing‡
+   * - small_with_zonal_clearing
      - Germany
      - Conventional, VRE
      - Example data
@@ -238,7 +238,7 @@ The following table provides a more in-depth look at key examples, highlighting 
      - Zonal
      - Various
      - Yes
-     - Requires network install
+     - Transfer capacities in both directions
 
 .. note::
   Conv. = Conventional, VRE = Variable Renewable Energy, EOM = Energy-Only Market, CRM = Control Reserve Market, DAM = Day-Ahead Market, RL = Reinforcement Learning, DSM = Demand Side Management
