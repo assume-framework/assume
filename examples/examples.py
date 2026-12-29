@@ -4,7 +4,7 @@
 
 # %%
 import logging
-import os
+from pathlib import Path
 
 from assume import World
 from assume.scenario.loader_csv import load_scenario_folder, run_learning
@@ -15,7 +15,7 @@ log = logging.getLogger(__name__)
 # "" means no CSV files will be stored
 csv_path = ""
 
-os.makedirs("./examples/local_db", exist_ok=True)
+Path("./examples/local_db").mkdir(parents=True, exist_ok=True)
 
 available_examples = {
     # small examples for easier understanding of different features and configurations
@@ -72,6 +72,16 @@ available_examples = {
     "small_household": {
         "scenario": "example_01h",
         "study_case": "eom",
+    },
+    # portfolio optimization example
+    "portfolio_optimization": {
+        "scenario": "example_01i",
+        "study_case": "base",
+    },
+    # example_01j shows how to use the new uni-directional line limits feature
+    "uni_directional_line_limits": {
+        "scenario": "example_01j",
+        "study_case": "zonal_case",
     },
     #
     # DRL references case for learning advancement testing
