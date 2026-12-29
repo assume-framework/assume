@@ -155,3 +155,24 @@ def test_learning_strategies_parametrized(
     assert reward == 0.1
     assert profit == 10000.0
     assert regret == 0.0
+
+
+@pytest.mark.require_learning
+@pytest.mark.parametrize("elapsed", [0, 2, 12, 15])
+def test_price_history_ends_before_bid_time(power_plant, elapsed):
+    strategy = power_plant.bidding_strategies["EOM"]
+    horizon = strategy.foresight
+    prices = power_plant.outputs["energy_accepted_price"]
+    # Make both the current price and any wraparound from the end visible.
+    prices.data[:] = 99
+    past = list(range(-1, elapsed - 1))
+    prices.data[:elapsed] = past
+    bid_time = power_plant.index[elapsed]
+
+    observation = strategy.create_observation(
+        power_plant, "EOM", bid_time, bid_time + power_plant.index.freq
+    )
+
+    history = observation[2 * horizon : 3 * horizon].tolist()
+    expected = ([0] * horizon + past)[-horizon:]
+    assert history == pytest.approx([p / strategy.max_bid_price for p in expected])

@@ -12,6 +12,9 @@ Upcoming Release
   The features in this section are not released yet, but will be part of the next release! To use the features already you have to install the main branch,
   e.g. ``pip install git+https://github.com/assume-framework/assume``
 
+**Bug Fixes:**
+  - ``TorchLearningStrategy`` now includes the last full window of past prices in each bid observation. The window used to include the uncleared delivery period and drop the oldest price. Saved policies receive the same input shape but different price histories.
+
 0.7.1 - (7th December 2026)
 ============================
 

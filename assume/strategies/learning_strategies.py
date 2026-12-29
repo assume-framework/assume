@@ -164,7 +164,9 @@ class TorchLearningStrategy(LearningStrategy):
         Notes
         -----
         Observations are constructed from forecasted residual load and price over the foresight period,
-        scaled by maximum demand and bid price. The last values in the observation vector represent
+        scaled by maximum demand and bid price. Price history ends one step before delivery
+        and is padded with zeros for periods before the simulation starts.
+        The last values in the observation vector represent
         unit-specific values, depending on the strategy and unit-type.
         """
 
@@ -187,12 +189,13 @@ class TorchLearningStrategy(LearningStrategy):
         # --- 2. Historical actual prices (backward-looking) ---
         # Note: We scale with the max_bid_price here in comparison to the scaling of the forecast where we use the max price of the forecast period
         # this is not consistent but has worked well so far. Future work could look into this in more detail.
-        scaled_price_history = (
-            unit.outputs["energy_accepted_price"].window(
-                start, self.foresight, direction="backward"
-            )
-            / self.max_bid_price
-        )
+        # The delivery period we are bidding on has not cleared yet.
+        prices = unit.outputs["energy_accepted_price"]
+        stop = prices.index.get_idx_from_date(start)
+        history = prices.data[max(0, stop - self.foresight) : stop]
+        scaled_price_history = np.zeros(self.foresight)
+        if history.size:
+            scaled_price_history[-history.size :] = history / self.max_bid_price
 
         # --- 3. Individual observations ---
         individual_observations = self.get_individual_observations(unit, start, end)
