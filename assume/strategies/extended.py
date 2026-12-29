@@ -43,16 +43,24 @@ class EnergyNaiveOtcStrategy(MinMaxStrategy):
         for product in product_tuples:
             start = product[0]
             end = product[1]
+            if start > unit.index[-1]:
+                # the product starts after the end of the simulation
+                break
 
-            _, max_power = unit.calculate_min_max_power(
-                start, end
-            )  # max_power describes the maximum power output of the unit
+            _, max_power = unit.calculate_product_min_max_power(
+                [product]
+            )  # max_power describes the maximum power output of the unit for the whole product
             current_power = unit.outputs[
                 "energy"
             ].at[
                 start
             ]  # current power output describes the power output at the start of the product
             volume = max_power[0]
+            if volume < 0:
+                # demand only buys its base load, as it cannot use more in the hours with the
+                # lowest demand. The rest is left for later markets
+                _, demand = unit.calculate_min_max_power(start, end)
+                volume = min(demand.max(), 0)
             if "OTC" in market_config.market_id:
                 volume *= self.scale
             price = unit.calculate_marginal_cost(start, current_power + volume)
@@ -208,9 +216,12 @@ class MarkupStrategy(MinMaxStrategy):
         for product in product_tuples:
             start = product[0]
             end = product[1]
+            if start > unit.index[-1]:
+                # the product starts after the end of the simulation
+                break
 
             # max_power describes the maximum power output of the unit
-            _, max_power = unit.calculate_min_max_power(start, end)
+            _, max_power = unit.calculate_product_min_max_power([product])
             current_power = unit.outputs[
                 "energy"
             ].at[

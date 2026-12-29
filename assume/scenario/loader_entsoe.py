@@ -325,6 +325,9 @@ def _add_variable_unit(
             "max_power": total_capacity,
             "bidding_strategies": bidding_strategies[mapping.bidding_key],
             "technology": tech,
+            # the default of 1 hour would bind in simulations with shorter time steps
+            "min_operating_time": 0,
+            "min_down_time": 0,
             "emission_factor": _emission_factor(mapping.bidding_key),
             "location": location,
             "node": area,

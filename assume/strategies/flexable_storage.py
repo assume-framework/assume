@@ -68,6 +68,9 @@ class StorageEnergyHeuristicFlexableStrategy(MinMaxChargeStrategy):
         bids = []
         for product in product_tuples:
             start, end = product[0], product[1]
+            if start > unit.index[-1]:
+                # the product starts after the end of the simulation
+                break
 
             current_power = unit.outputs["energy"].at[start]
             # ensures that potential additional commitment in this market is only in direction of already committed power in other market (=current_power)
@@ -83,13 +86,15 @@ class StorageEnergyHeuristicFlexableStrategy(MinMaxChargeStrategy):
                 start, end, soc=theoretic_SOC
             )
 
+            # the volume is offered for the whole product, so the maximum has to be feasible in
+            # all time steps, and the minimum is what is needed in all time steps
             min_power_charge, max_power_charge = (
-                min_power_charge[0],
-                max_power_charge[0],
+                min_power_charge.max(),
+                max_power_charge.max(),
             )
             min_power_discharge, max_power_discharge = (
-                min_power_discharge[0],
-                max_power_discharge[0],
+                min_power_discharge.min(),
+                max_power_discharge.min(),
             )
 
             # Calculate ramping constraints using helper function
@@ -120,6 +125,21 @@ class StorageEnergyHeuristicFlexableStrategy(MinMaxChargeStrategy):
                 min_power_charge,
                 current_power_charge,
                 min_power_charge,
+            )
+            # the stored energy limits all volumes, also those required by the ramp rates
+            (
+                max_power_discharge,
+                min_power_discharge,
+                max_power_charge,
+                min_power_charge,
+            ) = (
+                unit.calculate_soc_limited_power(power, start, end, theoretic_SOC)
+                for power in (
+                    max_power_discharge,
+                    min_power_discharge,
+                    max_power_charge,
+                    min_power_charge,
+                )
             )
             price_forecast = unit.forecaster.price[market_config.market_id]
 
@@ -162,31 +182,12 @@ class StorageEnergyHeuristicFlexableStrategy(MinMaxChargeStrategy):
                 }
             )
 
-            # calculate theoretic SOC
-            time_delta = (end - start) / timedelta(hours=1)
-            if bid_quantity + current_power > 0:
-                delta_soc = (
-                    -(
-                        (bid_quantity + current_power)
-                        * time_delta
-                        / unit.efficiency_discharge
-                    )
-                    / unit.capacity
-                )
-            elif bid_quantity + current_power < 0:
-                delta_soc = (
-                    -(
-                        (bid_quantity + current_power)
-                        * time_delta
-                        * unit.efficiency_charge
-                    )
-                    / unit.capacity
-                )
-            else:
-                delta_soc = 0
-
-            theoretic_SOC += delta_soc
-            previous_power = bid_quantity + current_power
+            # calculate theoretic SOC, more energy than stored may be sold already
+            sold_power = unit.outputs["energy"].loc[start : end - unit.index.freq]
+            delivered, theoretic_SOC = unit.simulate_plan(
+                start, sold_power + bid_quantity, theoretic_SOC, previous_power
+            )
+            previous_power = delivered[-1]
 
         bids = self.remove_empty_bids(bids)
 
@@ -241,31 +242,43 @@ class StorageCapacityHeuristicBalancingPosStrategy(MinMaxChargeStrategy):
             Orderbook: A list of bids.
         """
         start = product_tuples[0][0]
-        end = product_tuples[-1][1]
-
         previous_power = unit.get_output_before(start)
         theoretic_SOC = unit.get_soc(start)
 
-        _, max_power_discharge_values = unit.calculate_min_max_discharge(
-            start, end, soc=theoretic_SOC
-        )
         bids = []
-
-        for product, max_power_discharge in zip(
-            product_tuples, max_power_discharge_values
-        ):
+        for product in product_tuples:
             start = product[0]
-            current_power = unit.outputs["energy"].at[start]
+            end = product[1]
+            sold_power = unit.outputs["energy"].loc[start : end - unit.index.freq]
+            if len(sold_power) == 0:
+                # the product starts after the end of the simulation
+                break
+            current_power = sold_power[0]
+            if market_config.product_type == "capacity_pos":
+                # held capacity does not change the schedule
+                previous_power = unit.get_output_before(start)
+                theoretic_SOC = unit.get_soc(start)
 
+            # the volume is offered for the whole product, so it has to be feasible in all time steps
+            _, max_power_discharge = unit.calculate_min_max_discharge(
+                start, end, soc=theoretic_SOC
+            )
             # calculate ramping constraints for discharge
             bid_quantity = unit.calculate_ramp_discharge(
                 theoretic_SOC,
                 previous_power,
-                max_power_discharge,
+                max_power_discharge.min(),
                 current_power,
+            )
+            bid_quantity = unit.calculate_soc_limited_power(
+                bid_quantity, start, end, theoretic_SOC
             )
 
             if bid_quantity == 0:
+                delivered, theoretic_SOC = unit.simulate_plan(
+                    start, sold_power, theoretic_SOC, previous_power
+                )
+                previous_power = delivered[-1]
                 continue
 
             marginal_cost = unit.calculate_marginal_cost(
@@ -282,13 +295,14 @@ class StorageCapacityHeuristicBalancingPosStrategy(MinMaxChargeStrategy):
 
             # if specific revenue is positive, bid specific_revenue
             if specific_revenue >= 0:
-                capacity_price = specific_revenue
+                energy_price = specific_revenue
             else:
-                capacity_price = (
+                energy_price = (
                     abs(specific_revenue) * unit.min_power_discharge / bid_quantity
                 )
 
-            energy_price = capacity_price
+            # the energy price is in €/MWh, the capacity price in €/MW for the whole product
+            capacity_price = energy_price * ((end - start) / timedelta(hours=1))
 
             if market_config.product_type == "capacity_pos":
                 bids.append(
@@ -301,7 +315,6 @@ class StorageCapacityHeuristicBalancingPosStrategy(MinMaxChargeStrategy):
                         "node": unit.node,
                     }
                 )
-                previous_power = current_power
 
             elif market_config.product_type == "energy_pos":
                 bids.append(
@@ -315,19 +328,11 @@ class StorageCapacityHeuristicBalancingPosStrategy(MinMaxChargeStrategy):
                     }
                 )
                 # calculate theoretic SOC
-                time_delta = (end - start) / timedelta(hours=1)
-                delta_soc = (
-                    -(
-                        (bid_quantity + current_power)
-                        * time_delta
-                        / unit.efficiency_discharge
-                    )
-                    / unit.capacity
+                delivered, theoretic_SOC = unit.simulate_plan(
+                    start, sold_power + bid_quantity, theoretic_SOC, previous_power
                 )
-                theoretic_SOC += delta_soc
-                previous_power = bid_quantity + current_power
+                previous_power = delivered[-1]
             else:
-                previous_power = current_power
                 raise ValueError(
                     f"Product {market_config.product_type} is not supported by this strategy."
                 )
@@ -376,30 +381,45 @@ class StorageCapacityHeuristicBalancingNegStrategy(MinMaxChargeStrategy):
             Orderbook: A list of bids.
         """
         start = product_tuples[0][0]
-        end = product_tuples[-1][1]
-
         previous_power = unit.get_output_before(start)
-
         theoretic_SOC = unit.get_soc(start)
 
-        _, max_power_charge_values = unit.calculate_min_max_charge(start, end)
-
         bids = []
-        for product, max_power_charge in zip(product_tuples, max_power_charge_values):
+        for product in product_tuples:
             start = product[0]
-            current_power = unit.outputs["energy"].at[start]
+            end = product[1]
+            sold_power = unit.outputs["energy"].loc[start : end - unit.index.freq]
+            if len(sold_power) == 0:
+                # the product starts after the end of the simulation
+                break
+            current_power = sold_power[0]
+            if market_config.product_type == "capacity_neg":
+                # held capacity does not change the schedule
+                previous_power = unit.get_output_before(start)
+                theoretic_SOC = unit.get_soc(start)
+
+            # the volume is offered for the whole product, so it has to be feasible in all time steps
+            _, max_power_charge = unit.calculate_min_max_charge(
+                start, end, soc=theoretic_SOC
+            )
+            bid_quantity = unit.calculate_ramp_charge(
+                theoretic_SOC,
+                previous_power,
+                max_power_charge.max(),
+                current_power,
+            )
             bid_quantity = abs(
-                unit.calculate_ramp_charge(
-                    theoretic_SOC,
-                    previous_power,
-                    max_power_charge,
-                    current_power,
+                unit.calculate_soc_limited_power(
+                    bid_quantity, start, end, theoretic_SOC
                 )
             )
 
             # if bid_quantity >= min_bid_volume  --> not checked here
             if bid_quantity == 0:
-                previous_power = current_power
+                delivered, theoretic_SOC = unit.simulate_plan(
+                    start, sold_power, theoretic_SOC, previous_power
+                )
+                previous_power = delivered[-1]
                 continue
 
             if market_config.product_type == "capacity_neg":
@@ -413,7 +433,6 @@ class StorageCapacityHeuristicBalancingNegStrategy(MinMaxChargeStrategy):
                         "node": unit.node,
                     }
                 )
-                previous_power = current_power
 
             elif market_config.product_type == "energy_neg":
                 bids.append(
@@ -426,15 +445,12 @@ class StorageCapacityHeuristicBalancingNegStrategy(MinMaxChargeStrategy):
                         "node": unit.node,
                     }
                 )
-                # calculate theoretic SOC
-                time_delta = (end - start) / timedelta(hours=1)
-                delta_soc = (
-                    (bid_quantity + current_power) * time_delta * unit.efficiency_charge
-                ) / unit.capacity
-                theoretic_SOC += delta_soc
-                previous_power = bid_quantity + current_power
+                # calculate theoretic SOC, the reserve is charging and lowers the output
+                delivered, theoretic_SOC = unit.simulate_plan(
+                    start, sold_power - bid_quantity, theoretic_SOC, previous_power
+                )
+                previous_power = delivered[-1]
             else:
-                previous_power = current_power
                 raise ValueError(
                     f"Product {market_config.product_type} is not supported by this strategy."
                 )
@@ -477,23 +493,25 @@ def get_specific_revenue(unit, marginal_cost, t, foresight, price_forecast):
         price_forecast (FastSeries): The price forecast.
 
     Returns:
-        float: The specific revenue.
+        float: The specific revenue in €/MWh, averaged over the energy which can be discharged.
     """
 
     possible_revenue = 0
     soc = unit.get_soc(t)
     theoretic_SOC = soc
 
-    if t + foresight > price_forecast.index[-1]:
+    # slices include the end, the step starting at t + foresight is not part of the foresight
+    last = t + foresight - unit.index.freq
+    if last > price_forecast.index[-1]:
         _, max_power_discharge_values = unit.calculate_min_max_discharge(
             start=t, end=price_forecast.index[-1] + unit.index.freq, soc=theoretic_SOC
         )
         price_forecast = price_forecast.loc[t:]
     else:
         _, max_power_discharge_values = unit.calculate_min_max_discharge(
-            start=t, end=t + foresight + unit.index.freq, soc=theoretic_SOC
+            start=t, end=t + foresight, soc=theoretic_SOC
         )
-        price_forecast = price_forecast.loc[t : t + foresight]
+        price_forecast = price_forecast.loc[t:last]
 
     previous_power = unit.get_output_before(t)
 
@@ -505,7 +523,11 @@ def get_specific_revenue(unit, marginal_cost, t, foresight, price_forecast):
             previous_power=previous_power,
             requested_power_discharge=max_power_discharge,
         )
-        possible_revenue += (market_price - marginal_cost) * theoretic_power_discharge
+        possible_revenue += (
+            (market_price - marginal_cost)
+            * theoretic_power_discharge
+            * (unit.index.freq / timedelta(hours=1))
+        )
         theoretic_SOC -= (
             theoretic_power_discharge
             * unit.index.freq

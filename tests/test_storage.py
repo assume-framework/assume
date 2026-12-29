@@ -5,6 +5,7 @@
 import math
 from datetime import datetime, timedelta
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -37,6 +38,12 @@ def storage_unit() -> Storage:
         additional_cost=1,
         initial_soc=None,
     )
+
+
+def remove_ramps(unit: Storage) -> None:
+    """For tests which jump to full power and do not check ramp rates."""
+    unit.ramp_up_charge = unit.ramp_down_charge = None
+    unit.ramp_up_discharge = unit.ramp_down_discharge = None
 
 
 def test_init_function(storage_unit):
@@ -102,37 +109,37 @@ def test_calculate_operational_window(storage_unit):
     assert storage_unit.outputs["energy"].at[start] == 0
 
     storage_unit.outputs["energy"][start] = 10
-    storage_unit.outputs["capacity_neg"][start] = -50
+    storage_unit.outputs["capacity_neg"][start] = 50
     storage_unit.outputs["capacity_pos"][start] = 30
 
     min_power_charge, max_power_charge = storage_unit.calculate_min_max_charge(
         start, end
     )
-    assert min_power_charge[0] == -40
+    # only the 10 MW already sold have to be bought back to charge
+    assert min_power_charge[0] == -10
     assert max_power_charge[0] == -60
 
     min_power_discharge, max_power_discharge = storage_unit.calculate_min_max_discharge(
         start, end
     )
-    assert min_power_discharge[0] == 40
+    # held reserve limits the maximum, but does not force the storage to run
+    assert min_power_discharge[0] == 0
     assert max_power_discharge[0] == 60
 
-    # the reserves leave exactly one feasible power, min equals max
+    # sold energy and held reserve leave exactly the minimum power, min equals max
     storage_unit.outputs["capacity_pos"][start] = 50
+    storage_unit.min_power_charge = -50
+    storage_unit.min_power_discharge = 50
 
     min_power_charge, max_power_charge = storage_unit.calculate_min_max_charge(
         start, end
     )
-    assert min_power_charge[0] == -60
-    assert max_power_charge[0] == -60
+    assert min_power_charge[0] == max_power_charge[0] == -60
 
     min_power_discharge, max_power_discharge = storage_unit.calculate_min_max_discharge(
         start, end
     )
-    assert min_power_discharge[0] == 40
-    assert max_power_discharge[0] == 40
-
-    start = start + timedelta(hours=1)
+    assert min_power_discharge[0] == max_power_discharge[0] == 40
 
 
 def test_soc_constraint(storage_unit):
@@ -263,6 +270,22 @@ def test_storage_feedback(storage_unit, mock_market_config):
     # now we can bid max_power and need min_power again
     assert min_power_discharge[0] == 0
     assert max_power_discharge[0] == 100
+
+
+def test_held_negative_reserve_reduces_charging(storage_unit):
+    """The storage has to be able to charge the reserve on top of its schedule. The
+    accepted volume of negative reserve is positive."""
+    start, end = storage_unit.index[0], storage_unit.index[1]
+    storage_unit.outputs["capacity_neg"][start] = 40
+
+    # free space for 45 / 0.9 = 50 MWh, which the reserve needs as well
+    _, max_power_charge = storage_unit.calculate_min_max_charge(start, end, soc=0.955)
+    assert max_power_charge[0] == pytest.approx(-10)
+
+    # more reserve than power: nothing to offer, but no obligation to discharge
+    storage_unit.outputs["capacity_neg"][start] = 120
+    _, max_power_charge = storage_unit.calculate_min_max_charge(start, end)
+    assert max_power_charge[0] == 0
 
 
 def test_storage_ramping(storage_unit):
@@ -448,6 +471,7 @@ def test_net_ramping_constraint_one_ramp_undefined(storage_unit):
 
 
 def test_execute_dispatch(storage_unit):
+    remove_ramps(storage_unit)
     start = datetime(2022, 1, 1, 1)
     end = datetime(2022, 1, 1, 2)
 
@@ -520,6 +544,7 @@ def test_set_dispatch_plan(mock_market_config, storage_unit):
     assert len(bids) == 0
 
     # dispatch full discharge
+    remove_ramps(storage_unit)
     storage_unit.set_dispatch_plan(mc, bids)
     storage_unit.execute_current_dispatch(start, end)
 
@@ -573,6 +598,8 @@ def test_set_dispatch_plan(mock_market_config, storage_unit):
     end = end + storage_unit.index.freq
     product_tuples = [(start, end, None)]
 
+    storage_unit.ramp_up_charge, storage_unit.ramp_down_charge = -60, -50
+    storage_unit.ramp_up_discharge, storage_unit.ramp_down_discharge = 60, 50
     # the SoC is 1, charging is not possible
     # but the previous hour charging is -55.5, while the ramp_down_charge is only -50
     # this is a special case, where one of both constraints must be violated
@@ -857,6 +884,7 @@ def test_soc_is_propagated_over_idle_time_steps(mock_market_config, storage_unit
     Time steps without orders - e.g. after ``remove_empty_bids`` - carry the
     SoC forward instead of keeping the initial SoC (#562, #884).
     """
+    remove_ramps(storage_unit)
     t0, t1, t2, t3 = storage_unit.index[:4]
     storage_unit.set_dispatch_plan(mock_market_config, [_order(t0, t1, -100)])
     storage_unit.set_dispatch_plan(mock_market_config, [])
@@ -869,6 +897,7 @@ def test_soc_is_propagated_over_idle_time_steps(mock_market_config, storage_unit
 
 def test_soc_is_invalidated_by_a_later_commitment(mock_market_config, storage_unit):
     """A commitment within the already propagated range updates the SoC after it."""
+    remove_ramps(storage_unit)
     t0, t1, t3 = storage_unit.index[0], storage_unit.index[1], storage_unit.index[3]
     assert storage_unit.get_soc(t3) == storage_unit.initial_soc
 
@@ -911,6 +940,7 @@ def test_soc_follows_the_power_limits(mock_market_config, storage_unit):
     Two markets commit 120 MW on a 100 MW unit. The SoC moves by the 100 MW
     the unit can run at, the 120 MW stay the plan until delivery.
     """
+    remove_ramps(storage_unit)
     t0, t1 = storage_unit.index[:2]
     storage_unit.set_dispatch_plan(mock_market_config, [_order(t0, t1, 60)])
     storage_unit.set_dispatch_plan(mock_market_config, [_order(t0, t1, 60)])
@@ -943,16 +973,17 @@ def test_dispatch_does_not_depend_on_when_the_soc_is_read(
 
 def test_planning_builds_on_the_committed_plan(mock_market_config, storage_unit):
     """
-    100 MW are sold, but 50 MWh only deliver 47.5 MW. Further bids build on the
+    100 MW are sold, but 50 MWh only deliver 47.5 MW. Further bids for this hour build on the
     100 MW sold: nothing is left to sell, and all of it can be bought back.
-    The SoC builds on the 47.5 MW delivered, so the storage ends empty.
+    The SoC and the ramps of the next hour build on the 47.5 MW delivered.
     """
     t0, t1 = storage_unit.index[:2]
     storage_unit.set_soc(t0, 0.05)
     storage_unit.set_dispatch_plan(mock_market_config, [_order(t0, t1, 100)])
 
     assert storage_unit.get_soc(t1) == pytest.approx(storage_unit.min_soc)
-    assert storage_unit.get_output_before(t1) == 100
+    assert storage_unit.get_output_before(t1) == pytest.approx(47.5)
+    assert storage_unit.outputs["energy"].at[t0] == 100
     _, max_power_discharge = storage_unit.calculate_min_max_discharge(t0, t1)
     _, max_power_charge = storage_unit.calculate_min_max_charge(t0, t1)
     assert max_power_discharge[0] == 0
@@ -963,6 +994,7 @@ def test_planning_builds_on_the_committed_plan(mock_market_config, storage_unit)
 
 def test_set_soc_invalidates_everything_after_it(mock_market_config, storage_unit):
     """The SoC after a set SoC is propagated from it again."""
+    remove_ramps(storage_unit)
     t1, t2, t3 = storage_unit.index[1], storage_unit.index[2], storage_unit.index[3]
     storage_unit.set_dispatch_plan(mock_market_config, [_order(t1, t2, -100)])
     assert storage_unit.get_soc(t3) != storage_unit.initial_soc
@@ -979,6 +1011,7 @@ def test_soc_frontier_stays_on_the_index_grid(storage_unit):
     Times between two index steps - the units operator executes from one
     second past the last executed step - are rounded up to the next step.
     """
+    remove_ramps(storage_unit)
     t1, t2, t3 = storage_unit.index[1], storage_unit.index[2], storage_unit.index[3]
     storage_unit.outputs["energy"].at[t1] = -100
 
@@ -1005,6 +1038,7 @@ def test_execute_current_dispatch_unaligned_end_does_not_advance_past_executed(
 
 def test_execute_current_dispatch_after_the_horizon(mock_market_config, storage_unit):
     """A window after the last time step executes nothing and keeps the plan."""
+    remove_ramps(storage_unit)
     t0, t1 = storage_unit.index[:2]
     last, freq = storage_unit.index[-1], storage_unit.index.freq
     storage_unit.set_dispatch_plan(
@@ -1032,6 +1066,7 @@ def test_ensure_soc_stops_at_the_end_of_the_horizon(storage_unit):
 
 def test_ensure_soc_clips_the_last_time_step(mock_market_config, storage_unit):
     """The last time step moves no later SoC, but its dispatch is still clipped."""
+    remove_ramps(storage_unit)
     t2, t3 = storage_unit.index[2], storage_unit.index[-1]
     storage_unit.set_dispatch_plan(
         mock_market_config, [_order(t3, t3 + storage_unit.index.freq, 250)]
@@ -1041,6 +1076,93 @@ def test_ensure_soc_clips_the_last_time_step(mock_market_config, storage_unit):
     assert storage_unit.execute_current_dispatch(t3, t3)[0] == (
         storage_unit.max_power_discharge
     )
+
+
+@pytest.mark.parametrize(
+    "planned, stored, reserve, expected",
+    [
+        (90, 500, {"capacity_pos": 30}, 70),  # of 100 MW maximum power
+        # the reserve needs energy as well: 50 MWh are 47.5 MW for this hour
+        (90, 50, {"capacity_pos": 20}, 27.5),
+        (-90, 955, {"capacity_neg": 30}, -20),  # 45 MWh of free space are 50 MW
+        # the minimum power of 20 MW is checked after the energy limit
+        (50, 5, {}, 0),
+        (50, 20 / 0.95 - 1e-9, {}, 20),  # a rounding error does not matter
+        (-50, 999, {}, 0),
+        # reachable from the previous output with ramps of 60 MW up and 50 MW down
+        (100, 500, {"previous_power": 20}, 80),
+        (100, 500, {"previous_power": -80}, 0),  # discharging can not be reached
+        (-100, 500, {"previous_power": 80}, 0),
+        # ramping down slowly does not cause a delivery which is not planned
+        (0, 500, {"previous_power": 80}, 0),
+        (20, 500, {"previous_power": 100}, 20),
+        (-20, 500, {"previous_power": -100}, -20),
+        (-100, 500, {"previous_power": 20}, -35),  # new direction: mean of both ramps
+        # a full storage stops, although the ramps are too slow (#904)
+        (-100, 1000, {"previous_power": -100}, 0),
+    ],
+)
+def test_limits_at_delivery(storage_unit, planned, stored, reserve, expected):
+    """What a storage of 100 MW and 1000 MWh delivers of a schedule which is not possible."""
+    storage_unit.min_power_discharge = 20
+    storage_unit.min_power_charge = -20
+    power = storage_unit.calculate_feasible_power(planned, stored / 1000, **reserve)
+    assert power == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_ramps_after_reduced_delivery(storage_unit, sign):
+    """The ramps start at the delivered power, not at the plan (#923)."""
+    unit = storage_unit
+    unit.efficiency_charge = unit.efficiency_discharge = 1
+    unit.ramp_up_discharge = unit.ramp_down_discharge = 50
+    unit.ramp_up_charge = unit.ramp_down_charge = -50
+    # only 40 MWh can be discharged (or charged) in the first hour
+    unit.set_soc(unit.index[0], 0.5 - sign * 0.46)
+    unit.outputs["energy"].data[:] = np.array([50, -100, 0, 0]) * sign
+    delivered = unit.execute_current_dispatch(unit.index[0], unit.index[-1])
+    # 40 MW, then 10 MW in the other direction (50 MW less) instead of 100 MW,
+    # and back to 0 as planned
+    assert list(delivered) == pytest.approx(np.array([40, -10, 0, 0]) * sign)
+
+
+def test_sold_reserve_changes_the_projected_delivery(mock_market_config, storage_unit):
+    """Reserve sold after the energy reduces the output that later bids expect."""
+    remove_ramps(storage_unit)
+    t0, t1 = storage_unit.index[:2]
+    storage_unit.set_dispatch_plan(mock_market_config, [_order(t0, t1, 100)])
+    assert storage_unit.get_output_before(t1) == 100
+    mock_market_config.product_type = "capacity_pos"
+    storage_unit.set_dispatch_plan(mock_market_config, [_order(t0, t1, 40)])
+    assert storage_unit.get_output_before(t1) == 60
+
+
+def test_projection_equals_delivery_for_random_plans(storage_unit):
+    """Bids are based on the projected SoC and output, which have to be the ones at delivery."""
+    rng = np.random.default_rng(1)
+    unit = storage_unit
+    start, end = unit.index[0], unit.index[-1]
+    for _ in range(200):
+        unit.min_power_discharge = rng.choice([0, 20])
+        unit.min_power_charge = -unit.min_power_discharge
+        plan = rng.uniform(-150, 150, 4)
+        unit.outputs["capacity_pos"].data[:] = rng.choice([0, 40], 4)
+        unit.outputs["capacity_neg"].data[:] = rng.choice([0, 40], 4)
+        soc = rng.choice([0, 0.03, 0.5, 0.97, 1])
+        unit.outputs["energy"].data[:] = plan
+        unit.set_soc(start, soc)
+        simulated, _ = unit.simulate_plan(start, plan, soc, 0)
+        projected_soc = [unit.get_soc(t) for t in unit.index]
+        projected_output = [unit.get_output_before(t) for t in unit.index[1:]]
+        delivered = np.array(unit.execute_current_dispatch(start, end))
+
+        assert delivered == pytest.approx(simulated)
+        assert delivered[:-1] == pytest.approx(projected_output)
+        assert list(unit.outputs["soc"].data) == pytest.approx(projected_soc)
+        assert unit.outputs["soc"].data.min() >= -1e-9
+        assert unit.outputs["soc"].data.max() <= 1 + 1e-9
+        # once more: a delivered schedule does not change
+        assert unit.execute_current_dispatch(start, end) == pytest.approx(delivered)
 
 
 if __name__ == "__main__":

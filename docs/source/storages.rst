@@ -98,6 +98,8 @@ The blue dashed line in the figure shows the (infeasible) outcome if ramping wer
    Independent of ``simultaneous_charge_discharge_ramping``, the SOC-based limits (:meth:`~assume.units.storage.Storage.calculate_soc_max_charge` /
    :meth:`~assume.units.storage.Storage.calculate_soc_max_discharge`) are always applied *on top of* the ramping result, and ``min_power_charge`` / ``min_power_discharge`` can clip the result back to zero if the ramp- and SOC-feasible power falls below the minimum operating power.
 
+   The delivery uses the same limits (:meth:`~assume.common.base.SupportsMinMaxCharge.calculate_feasible_power`): if more was sold than the storage can deliver, reserve held in the same time step keeps its power and energy, and the ramps start at the output actually delivered before. The limits only reduce the schedule, so slow ramps do not cause a delivery that was not traded.
+
 
 Multi-Market Ramping and Reachable Power
 ------------------------------------------

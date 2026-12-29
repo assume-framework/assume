@@ -35,13 +35,13 @@ class EnergyInteractiveStrategy(MinMaxStrategy):
             Orderbook: The bids consisting of the start time, end time, only hours, price and volume.
         """
         start = product_tuples[0][0]  # start time of the first product
-        end = product_tuples[-1][1]  # end time of the last product
         previous_power = unit.get_output_before(
             start
         )  # power output of the unit before the start time of the first product
         op_time = unit.get_operation_time(start)
-        min_power_values, max_power_values = unit.calculate_min_max_power(start, end)
-        # minimum and maximum power output of the unit between the start time of the first product and the end time of the last product
+        min_power_values, max_power_values = unit.calculate_product_min_max_power(
+            product_tuples
+        )  # minimum and maximum power output of the unit for each product
 
         bids = []
         for product, min_power, max_power in zip(
@@ -57,7 +57,11 @@ class EnergyInteractiveStrategy(MinMaxStrategy):
                 start, previous_power
             )  # calculation of the marginal costs
             volume = unit.calculate_ramp(
-                op_time, previous_power, max_power, current_power
+                op_time,
+                previous_power,
+                max_power,
+                current_power,
+                unit.get_free_power(start, product[1]),
             )
             print(f"> requesting bid for time from {product[0]} to {product[1]}")
             print(f"> power must be between {min_power} and {max_power}")
@@ -86,11 +90,12 @@ class EnergyInteractiveStrategy(MinMaxStrategy):
                 bids[-1]["max_power"] = unit.max_power if volume > 0 else unit.min_power
                 bids[-1]["min_power"] = min_power if volume > 0 else unit.max_power
 
-            previous_power = volume + current_power
+            previous_power = volume + unit.get_last_output(start, product[1])
+            steps = round((product[1] - start) / unit.index.freq)
             if previous_power > 0:
-                op_time = max(op_time, 0) + 1
+                op_time = max(op_time, 0) + steps
             else:
-                op_time = min(op_time, 0) - 1
+                op_time = min(op_time, 0) - steps
 
         if "node" in market_config.additional_fields:
             return bids

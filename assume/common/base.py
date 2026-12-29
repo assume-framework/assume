@@ -390,12 +390,113 @@ class SupportsMinMax(BaseUnit):
             tuple[np.ndarray, np.ndarray]: The min and max power for the given time period.
         """
 
+    def calculate_product_min_max_power(
+        self, product_tuples: list[Product], product_type: str = "energy"
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Calculates the min and max power for each product instead of each time step.
+
+        A product can be longer than a time step. Its volume is constant, so it has to be
+        feasible in all time steps of the product.
+
+        Args:
+            product_tuples (list[Product]): The products, sorted by time.
+            product_type (str): The product type of the unit.
+
+        Returns:
+            tuple[np.ndarray, np.ndarray]: The min and max power for each product.
+        """
+        begin = product_tuples[0][0]
+        end = max(product[1] for product in product_tuples)
+        min_power, max_power = self.calculate_min_max_power(begin, end, product_type)
+        freq = self.index.freq
+        if end - begin == len(product_tuples) * freq and all(
+            product[1] - product[0] == freq for product in product_tuples
+        ):
+            # one product for each time step
+            return min_power, max_power
+
+        product_min, product_max = [], []
+        for product in product_tuples:
+            first = round((product[0] - begin) / freq)
+            last = round((product[1] - begin) / freq)
+            if first >= len(max_power):
+                # the product starts after the end of the simulation
+                break
+            minimum, maximum = self._aggregate_min_max_power(
+                min_power[first:last], max_power[first:last]
+            )
+            product_min.append(minimum)
+            product_max.append(maximum)
+        return np.array(product_min), np.array(product_max)
+
+    def _aggregate_min_max_power(
+        self, min_power: np.ndarray, max_power: np.ndarray
+    ) -> tuple[float, float]:
+        """
+        Aggregates the min and max power of the time steps of one product.
+
+        Args:
+            min_power (np.ndarray): The min power of each time step.
+            max_power (np.ndarray): The max power of each time step.
+
+        Returns:
+            tuple[float, float]: The min and max power which are feasible in all time steps.
+        """
+        minimum, maximum = min_power.max(), max_power.min()
+        if maximum < minimum:
+            return 0, 0
+        return minimum, maximum
+
+    def get_last_output(self, start: datetime, end: datetime) -> float:
+        """
+        Returns the energy output in the last time step of the given period.
+
+        Args:
+            start (datetime.datetime): The start of the period.
+            end (datetime.datetime): The end of the period (exclusive).
+
+        Returns:
+            float: The output in the last time step.
+        """
+        return self.outputs["energy"].loc[start : end - self.index.freq][-1]
+
+    def get_available_power(self, start: datetime, end: datetime) -> float:
+        """
+        Returns the lowest available power in the given period, e.g. reduced by an outage.
+
+        Args:
+            start (datetime.datetime): The start of the period.
+            end (datetime.datetime): The end of the period (exclusive).
+
+        Returns:
+            float: The available power. Infinite if the unit has no outages or deratings.
+        """
+        return math.inf
+
+    def get_free_power(self, start: datetime, end: datetime) -> float:
+        """
+        Returns the available power for the first time step of the given period, reduced if
+        less power is free on top of the sold schedule in one of the other time steps.
+
+        Used as available_power in calculate_ramp for a volume which is constant in the period.
+
+        Args:
+            start (datetime.datetime): The start of the period.
+            end (datetime.datetime): The end of the period (exclusive).
+
+        Returns:
+            float: The available power. Infinite if the unit has no outages or deratings.
+        """
+        return self.get_available_power(start, end)
+
     def calculate_ramp(
         self,
         op_time: int,
         previous_power: float,
         requested_power: float,
         current_power: float = 0,
+        available_power: float = math.inf,
     ) -> float:
         """
         Corrects the possible power to offer according to ramping restrictions.
@@ -403,25 +504,29 @@ class SupportsMinMax(BaseUnit):
         Args:
             op_time (int): The operation time.
             previous_power (float): The previous power output of the unit.
-            requested_power (float): The planned power offer of the unit.
-            current_power (float): The current power output of the unit.
+            requested_power (float): The planned power offer of the unit, additional to current_power.
+            current_power (float): The power already sold for this time, e.g. at other markets.
+            available_power (float): The available power from get_available_power. An outage or
+                derating overrides the ramp rates and the minimum operating time.
 
         Returns:
             float: The corrected possible power to offer according to ramping restrictions.
         """
-        if self.ramp_down is None and self.ramp_up is None:
-            return requested_power
-
         # was off before, but should be on now and min_down_time is not reached
         if requested_power > 0 and op_time < 0 and op_time > -self.min_down_time:
             requested_power = 0
         # was on before, but should be off now and min_operating_time is not reached
-        elif requested_power == 0 and op_time > 0 and op_time < self.min_operating_time:
+        # the unit is only off if nothing is sold already, as requested_power is additional
+        elif (
+            requested_power == 0
+            and current_power == 0
+            and op_time > 0
+            and op_time < self.min_operating_time
+        ):
             requested_power = self.min_power
 
         if requested_power == 0:
-            # if less than min_power is required, we run min_power
-            # we could also split at self.min_power/2
+            # the unit is off or keeps its sold schedule
             return requested_power
 
         # ramp up constraint
@@ -440,7 +545,11 @@ class SupportsMinMax(BaseUnit):
                 previous_power - self.ramp_down - current_power,
                 self.min_power - current_power,
             )
-        return requested_power
+
+        # the unit cannot run at all below min_power
+        if available_power < self.min_power:
+            available_power = 0
+        return min(requested_power, max(available_power - current_power, 0))
 
     def get_max_lookback_op_time(self) -> int:
         """
@@ -588,6 +697,8 @@ class SupportsMinMaxCharge(BaseUnit):
 
         # outputs["soc"] is only valid up to here (inclusive), see ensure_soc
         self._soc_valid_until = self.index.start
+        # what can be delivered of the plan in outputs["energy"], valid before _soc_valid_until
+        self._delivered_power = np.zeros(len(self.index))
 
     def calculate_min_max_charge(
         self, start: datetime, end: datetime, soc: float = None
@@ -912,34 +1023,80 @@ class SupportsMinMaxCharge(BaseUnit):
             power_charge = min(power_charge, minimum_required - current_power, 0)
         return power_charge
 
-    def calculate_feasible_power(self, current_power: float, soc: float) -> float:
+    def limit_to_ramps(self, planned_power: float, previous_power: float) -> float:
         """
-        Clips a planned power to the power limits and to what ``soc`` can back.
+        Limits a planned power to what can be reached from the output before.
+
+        The ramp rates only reduce the power. A unit does not run without a plan because
+        it ramps down too slowly, as this energy is not traded.
+
+        Args:
+            planned_power (float): The planned power, negative when charging.
+            previous_power (float): The output in the time step before.
+
+        Returns:
+            float: The reachable power, between 0 and the planned power.
+        """
+        # subclasses add the SOC limit to the ramp functions, which is checked separately
+        if planned_power > 0:
+            power = SupportsMinMaxCharge.calculate_ramp_discharge(
+                self, previous_power, planned_power
+            )
+            return min(max(power, 0), planned_power)
+        if planned_power < 0:
+            power = SupportsMinMaxCharge.calculate_ramp_charge(
+                self, previous_power, planned_power
+            )
+            return max(min(power, 0), planned_power)
+        return 0
+
+    def calculate_feasible_power(
+        self,
+        current_power: float,
+        soc: float,
+        previous_power: float | None = None,
+        capacity_pos: float = 0,
+        capacity_neg: float = 0,
+    ) -> float:
+        """
+        Limits a planned power to what the unit can run at.
+
+        Reserve held in this time step needs power and energy as well, so the unit runs at less than planned if both
+        are not possible. Each limit only reduces the planned power, a unit without a plan does not run.
 
         Args:
             current_power (float): The planned power, negative when charging.
             soc (float): The state of charge the power would run from.
+            previous_power (float | None): The output in the time step before, None to ignore the ramp rates.
+            capacity_pos (float): The held positive reserve.
+            capacity_neg (float): The held negative reserve (positive).
 
         Returns:
             float: The power the unit can actually run at.
         """
-        # adjust power to constraints of the unit
-        if current_power > self.max_power_discharge:
-            current_power = self.max_power_discharge
-        elif current_power < self.max_power_charge:
-            current_power = self.max_power_charge
-        elif (
-            self.min_power_discharge > current_power > self.min_power_charge
-            and current_power != 0
-        ):
-            current_power = 0
+        soc_max_discharge = self.calculate_soc_max_discharge(soc)
+        soc_max_charge = self.calculate_soc_max_charge(soc)
 
-        # restrict according to what the SOC can back
-        if current_power > 0:
-            current_power = min(current_power, self.calculate_soc_max_discharge(soc))
-        elif current_power < 0:
-            current_power = max(current_power, self.calculate_soc_max_charge(soc))
-        return current_power
+        power = current_power
+        if power > 0:
+            limit = min(self.max_power_discharge, soc_max_discharge) - capacity_pos
+            power = min(power, max(limit, 0))
+        elif power < 0:
+            limit = max(self.max_power_charge, soc_max_charge) + capacity_neg
+            power = max(power, min(limit, 0))
+
+        if previous_power is not None:
+            power = self.limit_to_ramps(power, previous_power)
+
+        # the unit cannot run below its minimum power, also not if the SOC limits the power,
+        # the tolerance avoids that rounding errors of the SOC switch off the unit
+        tolerance = 1e-6
+        if (
+            0 < power < self.min_power_discharge - tolerance
+            or 0 > power > self.min_power_charge + tolerance
+        ):
+            power = 0
+        return power
 
     def calculate_delta_soc(self, current_power: float) -> float:
         """
@@ -962,6 +1119,59 @@ class SupportsMinMaxCharge(BaseUnit):
             ) / self.capacity
         return 0.0
 
+    def simulate_plan(
+        self,
+        start: datetime,
+        planned_power: np.ndarray,
+        soc: float,
+        previous_power: float,
+    ) -> tuple[np.ndarray, float]:
+        """
+        Calculates what the unit delivers of a plan, without changing the unit.
+
+        Args:
+            start (datetime.datetime): The first time step of the plan.
+            planned_power (np.ndarray): The planned power of each time step, negative when charging.
+            soc (float): The state of charge at the start.
+            previous_power (float): The output in the time step before.
+
+        Returns:
+            tuple[np.ndarray, float]: The delivered power of each time step and the state of charge afterwards.
+        """
+        first = self.index.get_idx_from_date(start)
+        capacity_pos = self.outputs["capacity_pos"].data
+        capacity_neg = self.outputs["capacity_neg"].data
+        delivered = np.zeros(len(planned_power))
+        for i, power in enumerate(planned_power):
+            previous_power = self.calculate_feasible_power(
+                power,
+                soc,
+                previous_power,
+                capacity_pos[first + i],
+                capacity_neg[first + i],
+            )
+            delivered[i] = previous_power
+            soc += self.calculate_delta_soc(previous_power)
+        return delivered, soc
+
+    def get_output_before(self, dt: datetime, product_type: str = "energy") -> float:
+        """
+        Returns the output before the given datetime.
+
+        For energy, this is what the unit can deliver of its plan, which matters for the ramp rates.
+
+        Args:
+            dt (datetime.datetime): The datetime.
+            product_type (str): The product type (default is "energy").
+
+        Returns:
+            float: The output before the given datetime, 0 before the start of the simulation.
+        """
+        if product_type != "energy" or dt - self.index.freq < self.index.start:
+            return super().get_output_before(dt, product_type)
+        self.ensure_soc(dt)
+        return self._delivered_power[self.index.get_idx_from_date(dt - self.index.freq)]
+
     def ensure_soc(self, until: datetime) -> None:
         """
         Propagates the state of charge from the frontier up to ``until``.
@@ -977,16 +1187,36 @@ class SupportsMinMaxCharge(BaseUnit):
         if until <= self._soc_valid_until:
             return
 
-        for t in self.index[self._soc_valid_until : until - self.index.freq]:
-            soc = self.outputs["soc"].at[t]
-            current_power = self.calculate_feasible_power(
-                self.outputs["energy"].at[t], soc
-            )
-            self.outputs["soc"].at[t + self.index.freq] = (
-                soc + self.calculate_delta_soc(current_power)
-            )
-
+        self._run_plan(self._soc_valid_until, until - self.index.freq)
         self._soc_valid_until = until
+
+    def _run_plan(self, start: datetime, end: datetime) -> np.ndarray:
+        """
+        Calculates the delivered power and the resulting SOC from ``start`` to ``end`` (inclusive).
+
+        Args:
+            start (datetime.datetime): The first time step, its SOC has to be valid.
+            end (datetime.datetime): The last time step.
+
+        Returns:
+            np.ndarray: The delivered power of each time step.
+        """
+        first = self.index.get_idx_from_date(start)
+        last = self.index.get_idx_from_date(end)
+        soc = self.outputs["soc"].data
+        previous_power = self._delivered_power[first - 1] if first > 0 else 0
+        for i in range(first, last + 1):
+            previous_power = self.calculate_feasible_power(
+                self.outputs["energy"].data[i],
+                soc[i],
+                previous_power,
+                self.outputs["capacity_pos"].data[i],
+                self.outputs["capacity_neg"].data[i],
+            )
+            self._delivered_power[i] = previous_power
+            if i + 1 < len(soc):
+                soc[i + 1] = soc[i] + self.calculate_delta_soc(previous_power)
+        return self._delivered_power[first : last + 1]
 
     def set_soc(self, t: datetime, soc: float) -> None:
         """
@@ -1025,12 +1255,15 @@ class SupportsMinMaxCharge(BaseUnit):
         """
         Adds the accepted volumes and invalidates the SOC from the earliest one on.
 
-        An empty orderbook - e.g. after ``remove_empty_bids`` - and capacity
-        products do not move the SOC and invalidate nothing.
+        Held reserve limits the delivery as well. An empty orderbook - e.g. after
+        ``remove_empty_bids`` - and other products invalidate nothing.
         """
         super().set_dispatch_plan(marketconfig, orderbook)
 
-        if marketconfig.product_type != "energy" or not orderbook:
+        if (
+            marketconfig.product_type not in ("energy", "capacity_pos", "capacity_neg")
+            or not orderbook
+        ):
             return
 
         earliest = min(order["start_time"] for order in orderbook)
