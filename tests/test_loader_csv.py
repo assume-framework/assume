@@ -211,3 +211,37 @@ def test_csv_loader_shares_fuel_prices():
     assert first.fuel_prices.keys() == second.fuel_prices.keys()
     for fuel in first.fuel_prices:
         assert first.fuel_prices[fuel] is second.fuel_prices[fuel]
+
+
+def test_setup_world_without_learning_config_sets_up_no_learning():
+    """A scenario without learning_config must not get a learning config or role.
+
+    Copying the study-case seed into an empty learning config used to make it
+    non-empty, so plain scenarios set up a learning role and needed torch.
+    """
+    world = World()
+    world.scenario_data = load_config_and_create_forecaster(
+        inputs_path="examples/inputs", scenario="example_01a", study_case="tiny"
+    )
+    assert not world.scenario_data["config"].get("learning_config")
+
+    setup_world(world=world)
+
+    assert world.learning_config is None
+    assert not hasattr(world, "learning_role")
+
+
+@pytest.mark.require_learning
+def test_setup_world_copies_study_case_seed_into_learning_config():
+    """A learning config without its own seed takes the study-case seed."""
+    world = World()
+    world.scenario_data = load_config_and_create_forecaster(
+        inputs_path="examples/inputs", scenario="example_02a", study_case="tiny"
+    )
+    config = world.scenario_data["config"]
+    config["seed"] = 7
+    config["learning_config"].pop("seed", None)
+
+    setup_world(world=world)
+
+    assert world.learning_config.seed == 7

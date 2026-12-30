@@ -71,6 +71,24 @@ Overview of Example Simulations
    * - small_learning_3†
      - example_02c
      - 16 power plants, 10 with learning bidding strategy. Case 3 in [1]_
+   * - small_learning_1_maddpg†
+     - example_02a
+     - Like small_learning_1, trained with MADDPG instead of MATD3.
+   * - small_learning_1_mappo†
+     - example_02a
+     - Like small_learning_1, trained with MAPPO instead of MATD3.
+   * - small_learning_2_maddpg†
+     - example_02b
+     - Like small_learning_2, trained with MADDPG instead of MATD3.
+   * - small_learning_2_mappo†
+     - example_02b
+     - Like small_learning_2, trained with MAPPO instead of MATD3.
+   * - small_learning_3_maddpg†
+     - example_02c
+     - Like small_learning_3, trained with MADDPG instead of MATD3.
+   * - small_learning_3_mappo†
+     - example_02c
+     - Like small_learning_3, trained with MAPPO instead of MATD3.
    * - large_2019_eom
      - example_03
      - Full-year German power market simulation (EOM only). [2]_
@@ -257,6 +275,8 @@ Key Features of Example Simulations
    - Showcase the integration of learning algorithms in bidding strategies.
    - Illustrate how agents can adapt their behavior in different market conditions.
    - small_learning_1, small_learning_2, and small_learning_3 directly correspond to Cases 1, 2, and 3, respectively, in the publication by Harder et al. [1]_.
+   - The examples ending in _maddpg and _mappo train the same agents with MADDPG or MAPPO instead of MATD3 (see :doc:`learning_algorithm`).
+     The inputs example_02d and example_02e have the study cases base_maddpg and base_mappo as well.
    - Demonstrate practical applications of reinforcement learning in energy markets.
 
 3. Large-scale examples (large_2019_*, large_2021_rl):
