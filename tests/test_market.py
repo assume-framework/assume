@@ -139,8 +139,8 @@ async def test_market_applies_ticks(market_role: MarketRole):
     ]
 
 
-@pytest.mark.parametrize("node", [False, True])
-async def test_market_orders_below_volume_tick(market_role: MarketRole, node):
+@pytest.mark.parametrize("mechanism", ["pay_as_clear", "nodal_clearing", "redispatch"])
+async def test_market_orders_below_volume_tick(market_role: MarketRole, mechanism):
     """Bids below the volume_tick are not cleared, but the bidder gets a result."""
     meta = {
         "sender_addr": market_role.context.addr,
@@ -148,8 +148,8 @@ async def test_market_orders_below_volume_tick(market_role: MarketRole, node):
     }
     config = market_role.marketconfig
     config.volume_tick = 0.1
-    # markets with nodes need all units, e.g. for redispatch
-    config.additional_fields = ["node"] if node else []
+    # the redispatch needs all units
+    config.market_mechanism = mechanism
     product = (start, start + rd(hours=1), None)
     market_role.open_auctions |= {product}
     # a block bid for the second and third hour, together with a bid for these hours
@@ -182,7 +182,9 @@ async def test_market_orders_below_volume_tick(market_role: MarketRole, node):
     await market_role.clear_market([product])
 
     small = {"small", "small_demand", "small_block"}
-    assert set(cleared) == {"large", "block"} | (small if node else set())
+    assert set(cleared) == {"large", "block"} | (
+        small if mechanism == "redispatch" else set()
+    )
     results = {o["bid_id"]: o for o in results}
     assert results.keys() == {"large", "block"} | small
     for bid_id in ("small", "small_demand"):

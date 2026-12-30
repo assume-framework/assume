@@ -413,9 +413,8 @@ class MarketRole(MarketMechanism, Role):
         Separates the orders without volume, e.g. below the volume_tick, from the ones to be cleared.
 
         Linked orders are separated together with their parent. If a product only has orders without
-        volume, they are kept, as the clearing still has to return a price. Markets with nodes need them
-        as well, as they contain the location and the limits of the unit, e.g. for redispatch. Without a
-        volume_tick, no order is separated.
+        volume, they are kept, as the clearing still has to return a price. The redispatch needs them as
+        well, as a unit without volume can still be redispatched. Without a volume_tick, no order is separated.
 
         Args:
             orderbook (Orderbook): All orders.
@@ -425,7 +424,7 @@ class MarketRole(MarketMechanism, Role):
         """
         if (
             not self.marketconfig.volume_tick
-            or "node" in self.marketconfig.additional_fields
+            or self.marketconfig.market_mechanism == "redispatch"
         ):
             return orderbook, []
 

@@ -19,8 +19,6 @@ sho_case:
       opening_frequency: 24h
       opening_duration: 24h
       volume_unit: MWh
-      volume_tick: 0.1
-      price_tick: 0.01
       maximum_bid_volume: 100000
       maximum_bid_price: 3000
       minimum_bid_price: -500
@@ -47,8 +45,6 @@ bo_case:
       opening_frequency: 24h
       opening_duration: 24h
       volume_unit: MWh
-      volume_tick: 0.1
-      price_tick: 0.01
       maximum_bid_volume: 100000
       maximum_bid_price: 3000
       minimum_bid_price: -500
@@ -75,8 +71,6 @@ lo_case:
       opening_frequency: 24h
       opening_duration: 24h
       volume_unit: MWh
-      volume_tick: 0.1
-      price_tick: 0.01
       maximum_bid_volume: 100000
       maximum_bid_price: 3000
       minimum_bid_price: -500

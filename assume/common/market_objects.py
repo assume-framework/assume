@@ -115,9 +115,9 @@ class MarketConfig:
         maximum_gradient (float | None): max allowed change between bids
         additional_fields (list[str]): additional fields of the market
         volume_unit (str): the volume unit of the market (e.g. MW)
-        volume_tick (float | None): step increments of volume (e.g. 0.1)
+        volume_tick (float | None): step increments of volume, None to switch off
         price_unit (str): the price unit of the market (e.g. €/MWh)
-        price_tick (float | None): step increments of price (e.g. 0.1)
+        price_tick (float | None): step increments of price, None to switch off
         supports_get_unmatched (bool): whether the market supports get unmatched
         eligible_obligations_lambda (eligible_lambda): lambda function which determines if an agent is eligible to trade this product
         param_dict (dict): dict which can have additional params for the used clearing_mechanism
@@ -137,9 +137,9 @@ class MarketConfig:
     maximum_gradient: float | None = None
     additional_fields: list[str] = field(default_factory=list)
     volume_unit: str = "MW"
-    volume_tick: float | None = None  # steps in which the amount can be increased
+    volume_tick: float | None = 0.1  # steps in which the amount can be increased
     price_unit: str = "€/MWh"
-    price_tick: float | None = None  # steps in which the price can be increased
+    price_tick: float | None = 0.01  # steps in which the price can be increased
     supports_get_unmatched: bool = False
     eligible_obligations_lambda: eligible_lambda = lambda x: True
     param_dict: dict = field(default_factory=dict)

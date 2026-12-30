@@ -22,8 +22,8 @@ A full list of configurations and explanation of the :meth:`assume.common.market
   minimum_bid_price             min allowed bidding price
   maximum_bid_volume            the largest valid volume for a single bid
   additional_fields             list of additional fields to base bid
-  volume_tick                   step increments of volume, also the minimum volume of a bid
-  price_tick                    step increments of price
+  volume_tick                   step increments of volume, also the minimum volume of a bid (default 0.1)
+  price_tick                    step increments of price (default 0.01)
   volume_unit                   string for visualization of volume
   price_unit                    string for visualization of price
   supports_get_unmatched        boolean
@@ -41,10 +41,23 @@ The `market_mechanism` is the name of the clearing method used for this market, 
 The `minimum_bid_price`, `maximum_bid_price` and `maximum_bid_volume` are constraints for bids. All Bids of the sent orderbook are rejected and not considered for clearing if one or more are not in these bounds.
 An agent receives a "Rejected" message if this is the case.
 The `additional_fields` is a list of additional fields which are used to base the bid on.
-The `volume_tick` and `price_tick` are the step increments of volume and price, e.g. 0.1 MW and 0.01 €/MWh. Bids and results are always in MW and €/MWh.
+The `volume_tick` and `price_tick` are the step increments of volume and price. The defaults are 0.1 MW and 0.01 €/MWh, as in most real markets. With `null`, they are switched off, which is needed e.g. for single households. Bids and results are always in MW and €/MWh.
 When the market receives a bid, it rounds the volume towards zero and the price to the nearest tick. Bids with less than one `volume_tick`, and bids linked to them, do not take part in the clearing and are returned as rejected,
-except in markets with the additional field `node`, where e.g. the redispatch needs all units. The merit order clearing calculates with whole numbers of ticks, so rounding errors cannot set the price.
+except in the `redispatch`, which needs all units. The merit order clearing calculates with whole numbers of ticks, so rounding errors cannot set the price.
 Accepted volumes of `complex_clearing`, `nodal_clearing` and `redispatch` may be fractions of a tick. Without ticks, bids are not changed and rounding errors can affect the results.
+
+The ticks can be different for each market, and can be changed to study other market rules. For example, a day-ahead market with a smallest bid of 10 kW instead of 100 kW, and a reserve market with 1 MW (see also ``example_01c``):
+
+.. code-block:: yaml
+
+  markets_config:
+    EOM:
+      volume_tick: 0.01  # 10 kW, the default is 0.1
+      price_tick: 0.01
+    CRM_pos:
+      volume_tick: 1
+      price_tick: 0.01
+
 The `price_unit` and `volume_unit` are strings for visualization of price.
 The `supports_get_unmatched` is a boolean which defines if the market supports the handle_get_unmatched method, which allows agents to look into the current market orderbook, as it is the case, mostly on continuous markets.
 The `maximum_gradient` is the maximum allowed change between bids from one hour to the next one - only relevant if the count of market products is greater than 1.

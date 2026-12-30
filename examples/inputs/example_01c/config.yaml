@@ -19,8 +19,6 @@ eom_only:
       opening_frequency: 1h
       opening_duration: 1h
       volume_unit: MWh
-      volume_tick: 0.1
-      price_tick: 0.01
       maximum_bid_volume: 100000
       maximum_bid_price: 3000
       minimum_bid_price: -500
@@ -52,7 +50,7 @@ eom_and_crm:
       opening_frequency: 1h
       opening_duration: 1h
       volume_unit: MWh
-      volume_tick: 0.1
+      volume_tick: 0.1  # smallest bid and step of 100 kW, default
       price_tick: 0.01
       maximum_bid_volume: 100000
       maximum_bid_price: 3000
@@ -76,7 +74,7 @@ eom_and_crm:
       opening_frequency: 4h
       opening_duration: 1h
       volume_unit: MW
-      volume_tick: 1
+      volume_tick: 1  # reserve markets have larger steps than the energy market
       price_tick: 0.01
       maximum_bid_volume: 100000
       maximum_bid_price: 9999
@@ -95,7 +93,7 @@ eom_and_crm:
       opening_frequency: 4h
       opening_duration: 1h
       volume_unit: MW
-      volume_tick: 1
+      volume_tick: 1  # reserve markets have larger steps than the energy market
       price_tick: 0.01
       maximum_bid_volume: 100000
       maximum_bid_price: 9999
@@ -120,8 +118,6 @@ dam_with_complex_opt_clearing:
       opening_frequency: 24h
       opening_duration: 24h
       volume_unit: MWh
-      volume_tick: 0.1
-      price_tick: 0.01
       maximum_bid_volume: 100000
       maximum_bid_price: 3000
       minimum_bid_price: -500
