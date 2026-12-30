@@ -12,8 +12,9 @@ Upcoming Release
   The features in this section are not released yet, but will be part of the next release! To use the features already you have to install the main branch,
   e.g. ``pip install git+https://github.com/assume-framework/assume``
 
+**New Features:**
+  - **CHP and Fuel Cell DSM unit**: Added a ``CHP`` and ``FuelCell`` unit modelling a fuel-switchable(Natural gas and H2) combined heat and power plant.
 0.7.1 - (7th December 2026)
-============================
 
 **New Features:**
   - **Planned schedule per technology for DSM units** (`#947 <https://github.com/assume-framework/assume/pull/947>`_): The output agent writes a new table ``dsm_schedule`` (``dsm_schedule.csv`` for CSV exports) with the planned baseline and flexible operating schedule of every technology of each demand-side unit, e.g. the electrolyser, DRI plant and EAF of a steel plant, plus the unit-level series (total power input, variable cost, load shift, solve-time electricity price). Each variable is classified by energy/material carrier, direction and unit of measure. A second table ``dsm_component_meta`` holds the static technical specification of each technology.
