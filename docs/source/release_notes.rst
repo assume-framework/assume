@@ -12,6 +12,9 @@ Upcoming Release
   The features in this section are not released yet, but will be part of the next release! To use the features already you have to install the main branch,
   e.g. ``pip install git+https://github.com/assume-framework/assume``
 
+**Bug Fixes:**
+  - **Filter empty bids based on market mechanism** (`#973 <https://github.com/assume-framework/assume/issues/973>`_): Previously, empty bids were removed in ``EnergyNaiveStrategy`` and ``EnergyInteractiveStrategy`` by `remove_empty_bids()` if the market did not require the additional field ``node``, to avoid removing them from redispatch. This caused ``ComplexClearing`` to fail with gurobi in case of zero-volume bids. Now the decision on removal of empty bids depends on the market mechanism, and they are not removed for redispatch.
+
 0.7.1 - (7th December 2026)
 ============================
 

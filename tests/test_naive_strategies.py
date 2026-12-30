@@ -27,6 +27,7 @@ end = datetime(2023, 7, 2)
 def test_naive_strategy(mock_market_config, mock_supports_minmax):
     strategy = EnergyNaiveStrategy()
     mc = mock_market_config
+    mc.market_mechanism = "redispatch"
     product_tuples = [(start, end, None)]
     bids = strategy.calculate_bids(
         mock_supports_minmax, mc, product_tuples=product_tuples
