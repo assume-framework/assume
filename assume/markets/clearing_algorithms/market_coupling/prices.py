@@ -258,6 +258,7 @@ class PriceProblem:
                 limit if has_upper else np.full(len(chosen), np.inf),
                 terms,
                 strict=True,
+                size=size[chosen],
             )
 
         # accepted blocks are at least as good as the others of their group
@@ -423,6 +424,8 @@ class PriceProblem:
         )
         self.is_possible = not (low > high + EXACT_TOLERANCE).any()
         self.lowest, self.highest = np.minimum(low, high), np.maximum(low, high)
+        # minimum missed surplus of the conditions for divisible blocks in €
+        self.violation_limit: float | None = None
 
     # ----------------------------------------------------------- problems
 
@@ -452,7 +455,10 @@ class PriceProblem:
                 coords=index(self.n_extra, "extra"),
                 name="extra",
             )
-        used = (strict | ~self.strict) & (with_owner | (self.owner < 0))
+        relaxed = strict and self.violation_limit is not None
+        used = ((strict and not relaxed) | ~self.strict) & (
+            with_owner | (self.owner < 0)
+        )
         for name, limit, sign in (
             ("lower", self.lower, 1.0),
             ("upper", self.upper, -1.0),
@@ -462,7 +468,34 @@ class PriceProblem:
                 value = self._value(rows, price, extra, name, sign)
                 limit = (sign * limit - tolerance)[rows]
                 model.add_constraints(value >= data(limit, name), name=name)
+        if relaxed:
+            _, total_violation = self._add_relaxed_strict(model, price, extra)
+            model.add_constraints(
+                total_violation <= self.violation_limit, name="violation_limit"
+            )
         return model, price, extra
+
+    def _add_relaxed_strict(self, model, price, extra):
+        """Adds slack variables for strict rows and returns their weighted sum in €."""
+        rows = np.flatnonzero(self.strict)
+        violation = model.add_variables(
+            lower=0, coords=index(len(rows), "relaxed"), name="violation"
+        )
+        for name, limit, sign in (
+            ("relaxed_lower", self.lower, 1.0),
+            ("relaxed_upper", self.upper, -1.0),
+        ):
+            chosen = np.flatnonzero(np.isfinite(limit[rows]))
+            if len(chosen):
+                value = self._value(rows[chosen], price, extra, name, sign)
+                needed = (sign * limit)[rows[chosen]]
+                part = sparse_dot(
+                    sp.eye_array(len(rows), format="csr")[chosen], violation, name
+                )
+                model.add_constraints(value + part >= data(needed, name), name=name)
+        weights = np.maximum(self.size[rows], 1e-9)
+        total_violation = (violation * data(weights, "relaxed")).sum()
+        return violation, total_violation
 
     def _value(self, rows, price, extra, name: str, sign: float = 1.0):
         value = sparse_dot(sign * self.matrix[rows], price, name)
@@ -541,7 +574,32 @@ class PriceProblem:
         """
         if not self.is_possible:
             return None
+        result = self._solve(strict=True)
+        if result is not None or not self.strict.any():
+            return result
+        if not self._relax():
+            return None
         return self._solve(strict=True) or self._solve(strict=False)
+
+    def _relax(self) -> bool:
+        """
+        Finds the smallest total missed surplus of the conditions for divisible blocks.
+
+        They can contradict the market rules, e.g. if a block only avoids a loss at a price above
+        the costs of a rejected divisible block. Without any of them, the prices of all products
+        would lose their upper limit. Keeping only the total budget lets the distance-to-target
+        objective pick symmetric and target-closest prices.
+        """
+        if not self.strict.any():
+            return False
+        model, price, extra = self._model(False, self.tolerance)
+        _, total_violation = self._add_relaxed_strict(model, price, extra)
+        model.add_objective(total_violation)
+        problem = Problem(model, self.solver_name, self.solver_options)
+        if not problem.solve():
+            return False
+        self.violation_limit = max(float(problem.objective), 0.0) * (1 + 1e-7) + 1e-7
+        return True
 
     def _solve(self, strict: bool) -> tuple[np.ndarray, np.ndarray] | None:
         """Finds the prices with or without the additional conditions, see ``solve``."""

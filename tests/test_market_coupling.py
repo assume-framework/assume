@@ -96,6 +96,89 @@ def test_child_can_save_its_parent(parent_price, child_price, ratio, accepted):
     assert result.price[0, 0] == pytest.approx(60)
 
 
+def test_divisible_blocks_limit_the_price_although_one_is_rejected_in_the_money():
+    """
+    In the first product, the indivisible block is needed and costs 110 €/MWh, so the price can
+    not follow the rejected child at 100 €/MWh. This must not remove the upper limit of the
+    prices: they would jump to the middle between the lowest offer and 3000 €/MWh.
+    """
+    orders = [
+        single("demand 0", -100, 3000, 0),
+        single("demand 1", -80, 3000, 1),
+        block("parent", [60, 60], 50),
+        block("child 0", {0: 30}, 100, 0, parent_bid_id="parent"),
+        block("child 1", {1: 30}, 100, 0, parent_bid_id="parent"),
+        block("indivisible", {0: 40}, 110),
+    ]
+    result, shares = clear(orders, products=2)
+    assert shares["indivisible"] == 1
+    assert shares["child 0"] == 0
+    assert shares["child 1"] == pytest.approx(2 / 3)
+    np.testing.assert_allclose(result.price[0], [110, 100], atol=0.1)
+
+
+@pytest.mark.parametrize("split", [1, 5])
+def test_relaxed_divisible_blocks_are_symmetric_and_invariant_to_splitting(split):
+    """
+    A symmetric conflict between a 2-hour indivisible block and rejected divisible children must
+    give symmetric prices regardless of whether one child order is split into several pieces.
+    """
+    orders = [
+        single("demand 0", -100, 3000, 0),
+        single("demand 1", -100, 3000, 1),
+        block("parent", [60, 60], 50),
+        *[
+            block(f"child 0_{i}", {0: 30 / split}, 100, 0, parent_bid_id="parent")
+            for i in range(split)
+        ],
+        block("child 1", {1: 30}, 100, 0, parent_bid_id="parent"),
+        block("indivisible", [40, 40], 110),
+    ]
+    result, shares = clear(orders, products=2)
+    assert shares["indivisible"] == 1
+    assert shares["child 1"] == 0
+    np.testing.assert_allclose(result.price[0], [110, 110], atol=0.1)
+
+
+def test_relaxed_divisible_blocks_respect_single_order_target():
+    """
+    When the minimum missed surplus can be placed in either product, the price closest to the
+    single-order midpoint target is chosen.
+    """
+    orders = [
+        single("demand 0", -100, 3000, 0),
+        single("demand 1", -100, 3000, 1),
+        single("supply 0 lo", 10, 50, 0),
+        single("supply 0 hi", 50, 150, 0),
+        block("parent", [50, 60], 50),
+        block("child 0", {0: 30}, 100, 0, parent_bid_id="parent"),
+        block("child 1", {1: 30}, 100, 0, parent_bid_id="parent"),
+        block("indivisible", [40, 40], 110),
+    ]
+    result, _ = clear(orders, products=2)
+    np.testing.assert_allclose(result.price[0], [100, 120], atol=0.1)
+
+
+def test_relaxed_divisible_blocks_do_not_leak_tolerance_to_other_products():
+    """
+    Slack from a large conflicting divisible child must not leak into a tiny non-conflicting
+    divisible child in another product.
+    """
+    orders = [
+        single("demand 0", -1061, 3000, 0),
+        single("demand 1", -60.05, 3000, 1),
+        block("parent", [60, 60], 50),
+        block("child 0", {0: 1000}, 100, 0, parent_bid_id="parent"),
+        block("child 1", {1: 0.1}, 100, 0, parent_bid_id="parent"),
+        block("indivisible", {0: 1001}, 110),
+    ]
+    result, shares = clear(orders, products=2)
+    assert shares["indivisible"] == 1
+    assert shares["child 0"] == 0
+    assert shares["child 1"] == pytest.approx(0.5)
+    np.testing.assert_allclose(result.price[0], [110, 100], atol=0.1)
+
+
 def test_child_forces_its_divisible_parent_to_a_loss(monkeypatch):
     """
     Large auctions can reject a divisible parent if its child has a minimum acceptance ratio.
