@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: MIT
 
 from datetime import datetime, timedelta
+from unittest.mock import Mock
 
 import pandas as pd
 import pytest
@@ -14,6 +15,7 @@ from assume.common.market_objects import MarketConfig, MarketProduct
 from assume.common.utils import get_available_products
 from assume.strategies import (
     EnergyHeuristicElasticStrategy,
+    EnergyInteractiveStrategy,
     EnergyNaiveProfileStrategy,
     EnergyNaiveStrategy,
 )
@@ -27,13 +29,54 @@ end = datetime(2023, 7, 2)
 def test_naive_strategy(mock_market_config, mock_supports_minmax):
     strategy = EnergyNaiveStrategy()
     mc = mock_market_config
-    mc.market_mechanism = "redispatch"
     product_tuples = [(start, end, None)]
     bids = strategy.calculate_bids(
         mock_supports_minmax, mc, product_tuples=product_tuples
     )
     assert bids[0]["price"] == 3
     assert bids[0]["volume"] == 400
+
+
+@pytest.mark.parametrize(
+    "strategy_class", [EnergyNaiveStrategy, EnergyInteractiveStrategy]
+)
+@pytest.mark.parametrize(
+    "mechanism, expected_volumes",
+    [
+        ("complex_clearing", [400]),
+        ("nodal_clearing", [400]),
+        # a unit which is not running can still be redispatched
+        ("redispatch", [0, 400]),
+    ],
+)
+def test_empty_bids_are_only_kept_for_redispatch(
+    mock_market_config,
+    mock_supports_minmax,
+    monkeypatch,
+    strategy_class,
+    mechanism,
+    expected_volumes,
+):
+    """The mechanism decides, not the additional field ``node`` (#973)."""
+    mc = mock_market_config
+    mc.market_mechanism = mechanism
+    monkeypatch.setattr(mc, "additional_fields", ["node"])
+    # e.g. solar, which is not available in the first hour
+    monkeypatch.setattr(
+        mock_supports_minmax, "calculate_ramp", Mock(side_effect=[0, 400])
+    )
+    # the interactive strategy asks for volume and price
+    monkeypatch.setattr("builtins.input", Mock(side_effect=["0 3", "400 3"]))
+    hour = timedelta(hours=1)
+    products = [
+        (start, start + hour, None),
+        (start + hour, start + 2 * hour, None),
+    ]
+
+    bids = strategy_class().calculate_bids(
+        mock_supports_minmax, mc, product_tuples=products
+    )
+    assert [bid["volume"] for bid in bids] == expected_volumes
 
 
 def test_naive_da_strategy(mock_market_config, mock_supports_minmax):

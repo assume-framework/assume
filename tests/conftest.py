@@ -19,6 +19,7 @@ class MockMarketConfig:
     maximum_bid_price = 3000.0
     minimum_bid_price = -500.0
     product_type = "energy"
+    market_mechanism = "pay_as_clear"
     additional_fields = []
 
 
