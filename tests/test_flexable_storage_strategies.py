@@ -288,11 +288,11 @@ def test_flexable_pos_crm_storage(mock_market_config, storage):
     assert math.isclose(bids[0]["price"], specific_revenue)
     assert bids[0]["volume"] == 60
 
-    # assert capacity_pos
+    # assert capacity_pos, in €/MW for the product of 4 hours
     mc.product_type = "capacity_pos"
     bids = strategy.calculate_bids(storage, mc, product_tuples=product_tuples)
     assert len(bids) == 1
-    assert math.isclose(bids[0]["price"], specific_revenue)
+    assert math.isclose(bids[0]["price"], specific_revenue * 4)
     assert bids[0]["volume"] == 60
 
     # specific revenue < 0
@@ -358,6 +358,65 @@ def test_flexable_neg_crm_storage(mock_market_config, storage):
     ]
     bids = strategy.calculate_bids(storage, mc, product_tuples=product_tuples)
     assert len(bids) == 1
+
+
+def make_storage(soc, prices=50, freq="h", **kwargs) -> Storage:
+    """100 MW / 100 MWh without losses."""
+    index = pd.date_range("2023-07-01", periods=192, freq=freq)
+    parameters = {
+        "max_power_charge": -100,
+        "max_power_discharge": 100,
+        "capacity": 100,
+        "initial_soc": soc,
+        "efficiency_charge": 1,
+        "efficiency_discharge": 1,
+    }
+    if isinstance(prices, list):
+        prices = pd.Series(prices + [50.0] * (192 - len(prices)), index=index)
+    return Storage(
+        id="Test_Storage",
+        unit_operator="TestOperator",
+        technology="TestTechnology",
+        bidding_strategies={},
+        forecaster=UnitForecaster(index, market_prices={"EOM": prices}),
+        **parameters | kwargs,
+    )
+
+
+@pytest.mark.parametrize("freq, hours", [("h", 4), ("15min", 4)])
+@pytest.mark.parametrize(
+    "strategy, product_type, price",
+    [
+        # 50 €/MWh minus costs of 4 €/MWh, the capacity is paid for all hours
+        (StorageCapacityHeuristicBalancingPosStrategy, "capacity_pos", 46),
+        (StorageCapacityHeuristicBalancingPosStrategy, "energy_pos", 46),
+        (StorageCapacityHeuristicBalancingNegStrategy, "capacity_neg", 0),
+    ],
+)
+def test_storage_reserve_bids_of_two_blocks(
+    mock_market_config, freq, hours, strategy, product_type, price
+):
+    """Price in €/MW for the whole block, and each bid ends with its own block."""
+    steps_per_hour = {"h": 1, "15min": 4}[freq]
+    unit = make_storage(
+        0.5,
+        # the prices after the second block do not matter
+        prices=[50.0] * 8 * steps_per_hour + [1000.0] * 100,
+        freq=freq,
+        capacity=2000,
+        additional_cost_discharge=4,
+    )
+    block = timedelta(hours=hours)
+    start = datetime(2023, 7, 1)
+    products = [(start + i * block, start + (i + 1) * block, None) for i in range(2)]
+    mock_market_config.product_type = product_type
+    bids = strategy(crm_foresight="4h").calculate_bids(
+        unit, mock_market_config, products
+    )
+    assert [(bid["start_time"], bid["end_time"], None) for bid in bids] == products
+    if product_type == "capacity_pos":
+        price *= hours
+    assert [bid["price"] for bid in bids] == pytest.approx([price] * 2)
 
 
 if __name__ == "__main__":

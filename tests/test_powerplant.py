@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 from assume.common.exceptions import ValidationError
+from assume.common.fast_pandas import FastSeries
 from assume.common.forecaster import PowerplantForecaster
 from assume.common.utils import convert_ramp_to_timestep
 from assume.strategies.naive_strategies import EnergyNaiveStrategy
@@ -225,6 +226,44 @@ def test_powerplant_feedback(power_plant_1, mock_market_config):
     # now we can bid max_power and need min_power again
     assert min_power[0] == 200
     assert max_power[0] == 1000
+
+
+def test_minimum_times_without_ramp_limits(power_plant_1):
+    """Minimum operating and down times also apply to plants without ramp limits."""
+    power_plant_1.ramp_up = power_plant_1.ramp_down = None
+    power_plant_1.min_operating_time = power_plant_1.min_down_time = 3
+    power_plant_1.min_power = 200
+
+    # (operating time, previous output, requested power)
+    assert power_plant_1.calculate_ramp(1, 600, 0) == 200  # has to stay on
+    assert power_plant_1.calculate_ramp(3, 600, 0) == 0
+    assert power_plant_1.calculate_ramp(-1, 0, 600) == 0  # has to stay off
+    assert power_plant_1.calculate_ramp(-3, 0, 600) == 600
+
+
+@pytest.mark.parametrize(
+    "availability, ramp, min_operating_time, expected",
+    [
+        (0, None, 0, 0),  # outage
+        # less than the minimum power of 200 MW, also if ramp and minimum operating time
+        # require output
+        (0.1, 100, 8, 0),
+        (0.3, 100, 8, 300),  # derating
+    ],
+)
+def test_delivery_in_an_outage(
+    power_plant_1, availability, ramp, min_operating_time, expected
+):
+    """500 MW are sold and running, then only a part of the 1000 MW is available."""
+    index = power_plant_1.index
+    power_plant_1.ramp_up = power_plant_1.ramp_down = ramp  # MW/timestep
+    power_plant_1.min_operating_time = min_operating_time
+    power_plant_1.forecaster.availability = FastSeries(
+        index=index, value=[1, 1, availability, availability]
+    )
+    power_plant_1.outputs["energy"].loc[index[0] : index[3]] = 500
+    delivered = power_plant_1.execute_current_dispatch(index[2], index[3])
+    assert list(delivered) == [expected, expected]
 
 
 def test_powerplant_ramping(power_plant_1):

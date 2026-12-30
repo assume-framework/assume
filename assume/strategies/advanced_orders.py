@@ -86,13 +86,15 @@ class EnergyHeuristicFlexableBlockStrategy(EnergyHeuristicFlexableStrategy):
             # Calculating possible bid amount and cost
             # =============================================================================
 
+            available_power = unit.get_available_power(start, end)
+
             # adjust max_power for ramp speed
             max_power = unit.calculate_ramp(
-                op_time, previous_power, max_power, current_power
+                op_time, previous_power, max_power, current_power, available_power
             )
             # adjust min_power for ramp speed
             min_power = unit.calculate_ramp(
-                op_time, previous_power, min_power, current_power
+                op_time, previous_power, min_power, current_power, available_power
             )
 
             bid_quantity_inflex = min_power
@@ -255,13 +257,15 @@ class EnergyHeuristicFlexableLinkedStrategy(EnergyHeuristicFlexableStrategy):
             # Calculating possible bid amount and cost
             # =============================================================================
 
+            available_power = unit.get_available_power(start, end)
+
             # adjust max_power for ramp speed
             max_power = unit.calculate_ramp(
-                op_time, previous_power, max_power, current_power
+                op_time, previous_power, max_power, current_power, available_power
             )
             # adjust min_power for ramp speed
             min_power = unit.calculate_ramp(
-                op_time, previous_power, min_power, current_power
+                op_time, previous_power, min_power, current_power, available_power
             )
 
             bid_quantity_inflex = min_power

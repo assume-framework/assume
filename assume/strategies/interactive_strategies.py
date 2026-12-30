@@ -57,7 +57,11 @@ class EnergyInteractiveStrategy(MinMaxStrategy):
                 start, previous_power
             )  # calculation of the marginal costs
             volume = unit.calculate_ramp(
-                op_time, previous_power, max_power, current_power
+                op_time,
+                previous_power,
+                max_power,
+                current_power,
+                unit.get_available_power(start, product[1]),
             )
             print(f"> requesting bid for time from {product[0]} to {product[1]}")
             print(f"> power must be between {min_power} and {max_power}")

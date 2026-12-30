@@ -147,6 +147,41 @@ def test_minmax():
     )
 
 
+@pytest.mark.parametrize(
+    "op_time, previous, requested, sold, available, expected",
+    [
+        # running on a sold schedule: no additional minimum power
+        (2, 600, 0, 600, 1000, 0),
+        # nothing sold: stay on until the minimum operating time is reached, then shut down
+        (2, 200, 0, 0, 1000, 200),
+        (40, 200, 0, 0, 1000, 0),
+        # the request is additional to the sold power, both together are limited by the ramp
+        (2, 600, 400, 600, 1000, 100),
+        # less than the minimum power overrides ramp and minimum operating time
+        (2, 600, 0, 0, 150, 0),
+        # derating to 300 MW
+        (2, 1000, 100, 200, 300, 100),
+    ],
+)
+def test_ramp_with_sold_and_available_power(
+    op_time, previous, requested, sold, available, expected
+):
+    """A plant of 200 to 1000 MW with ramps of 100 MW per time step."""
+    unit = SupportsMinMax(
+        id="test_unit",
+        unit_operator="test_operator",
+        technology="base",
+        bidding_strategies={},
+        forecaster=UnitForecaster(pd.date_range("2022-01-01", periods=4, freq="h")),
+        node="empty",
+    )
+    unit.min_power, unit.max_power = 200, 1000
+    unit.ramp_up = unit.ramp_down = 100
+    unit.min_operating_time = unit.min_down_time = 32
+    power = unit.calculate_ramp(op_time, previous, requested, sold, available)
+    assert power == expected
+
+
 def test_minmaxcharge_no_simultaneous_charge_discharge_ramping():
     index = pd.date_range("2022-01-01", periods=24, freq="h")
     forecaster = UnitForecaster(index, market_prices={"EOM": 50})

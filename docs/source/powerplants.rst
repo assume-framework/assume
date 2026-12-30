@@ -39,6 +39,10 @@ Ramping is evaluated by
 :meth:`~assume.common.base.SupportsMinMax.calculate_ramp` in
 :class:`~assume.common.base.SupportsMinMax`. The method takes ``previous_power``, ``requested_power`` and ``current_power`` and returns the power level that is actually feasible given the ramping constraints.
 
+It also applies the minimum operating and down times, with or without ramp rates. A requested power of 0 only means that the unit switches off if nothing is sold yet, i.e. ``current_power`` is 0 as well. Otherwise the unit keeps its sold schedule.
+
+The optional argument ``available_power`` is the power left during an outage or derating, see :meth:`~assume.common.base.SupportsMinMax.get_available_power`. It has priority over ramp rates and minimum operating time. If it is below ``min_power``, the unit cannot run at all and offers nothing.
+
 
 Start-up Costs and Operating Times
 ----------------------------------
@@ -64,7 +68,9 @@ Power plants can have start-up costs and minimum operating and down times. The t
      - h
      - Minimum time the unit has to run after a start, or stay off after a shutdown.
 
-Both thresholds default to 0, so without them every start is a cold start. The start-up costs are written to the ``starting_costs`` column of the unit dispatch, at the first time step in which the unit produces again. They are part of ``total_costs``. Storage units have no start-up costs right now, as ``get_operation_time`` is not implemented for them and falls back to 0.
+``min_operating_time`` and ``min_down_time`` default to 1 hour, which has no effect in hourly simulations. Set them to 0 for units without such limits (e.g. wind and solar) if the time step is shorter.
+
+Both downtime thresholds default to 0, so without them every start is a cold start. The start-up costs are written to the ``starting_costs`` column of the unit dispatch, at the first time step in which the unit produces again. They are part of ``total_costs``. Storage units have no start-up costs right now, as ``get_operation_time`` is not implemented for them and falls back to 0.
 
 .. _powerplant-initial-state:
 
