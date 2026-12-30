@@ -28,3 +28,4 @@ Here you can find several tutorials on how to use ASSUME framework to get you st
    examples/10_DSU_and_flexibility.nblink
    examples/10a_DSU_and_flexibility.nblink
    examples/11_redispatch.nblink
+   examples/12_european_day_ahead.nblink

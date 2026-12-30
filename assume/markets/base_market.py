@@ -3,7 +3,6 @@
 # SPDX-License-Identifier: MIT
 
 import logging
-import math
 from itertools import groupby
 from operator import itemgetter
 
@@ -26,6 +25,7 @@ from assume.common.utils import (
     convert_tensors,
     datetime2timestamp,
     get_available_products,
+    round_to_tick,
     separate_orders,
     timestamp2datetime,
 )
@@ -101,18 +101,24 @@ class MarketRole(MarketMechanism, Role):
         self.open_auctions = set()
         self.all_orders = []
         self.results = []
+
+        def is_multiple(value, tick):
+            return abs(round_to_tick(value, tick) - value) < 1e-6
+
         if marketconfig.price_tick:
-            if marketconfig.maximum_bid_price % marketconfig.price_tick != 0:
+            if not is_multiple(marketconfig.maximum_bid_price, marketconfig.price_tick):
                 logger.warning(
                     f"{marketconfig.market_id} - max price not a multiple of tick size"
                 )
-            if marketconfig.minimum_bid_price % marketconfig.price_tick != 0:
+            if not is_multiple(marketconfig.minimum_bid_price, marketconfig.price_tick):
                 logger.warning(
                     f"{marketconfig.market_id} - min price not a multiple of tick size"
                 )
 
         if marketconfig.volume_tick and marketconfig.maximum_bid_volume:
-            if marketconfig.maximum_bid_volume % marketconfig.volume_tick != 0:
+            if not is_multiple(
+                marketconfig.maximum_bid_volume, marketconfig.volume_tick
+            ):
                 logger.warning(
                     f"{marketconfig.market_id} - max volume not a multiple of tick size"
                 )
@@ -323,34 +329,13 @@ class MarketRole(MarketMechanism, Role):
             agent_addr (AgentAddress): The address of the agent.
 
         Raises:
-            ValueError: If max_price, min_price, or max_volume are unset when required.
             KeyError: If a required field is missing in an order.
-            TypeError: If order['price'] or order['volume'] is not an integer when required.
         """
         max_price = self.marketconfig.maximum_bid_price
         min_price = self.marketconfig.minimum_bid_price
         max_volume = self.marketconfig.maximum_bid_volume
 
         market_id = self.marketconfig.market_id  # Get the market ID for error messages
-
-        # Validate and adjust max_price, min_price, and max_volume if price_tick is set
-        if self.marketconfig.price_tick:
-            if max_price is None:
-                raise ValueError(f"max_price is unset for market '{market_id}'.")
-            if min_price is None:
-                raise ValueError(f"min_price is unset for market '{market_id}'.")
-            if max_volume is None:
-                raise ValueError(f"max_volume is unset for market '{market_id}'.")
-
-            # Convert prices to units based on price_tick
-            max_price = math.floor(max_price / self.marketconfig.price_tick)
-            min_price = math.ceil(min_price / self.marketconfig.price_tick)
-
-        # Validate and adjust max_volume if volume_tick is set
-        if self.marketconfig.volume_tick:
-            if max_volume is None:
-                raise ValueError(f"max_volume is unset for market '{market_id}'.")
-            max_volume = math.floor(max_volume / self.marketconfig.volume_tick)
 
         # Validate each order in the orderbook
         for order in orderbook:
@@ -397,19 +382,82 @@ class MarketRole(MarketMechanism, Role):
                 )
                 order["volume"] = max_volume if order["volume"] > 0 else -max_volume
 
-            # Ensure 'price' is an integer if price_tick is set
-            if self.marketconfig.price_tick:
-                if not isinstance(order["price"], int):
-                    raise TypeError(
-                        f"Order price {order['price']} must be an integer when price_tick is set in market '{market_id}'."
-                    )
+    def apply_ticks(self, orderbook: Orderbook) -> None:
+        """
+        Rounds the bids to the volume_tick and price_tick of the market.
 
-            # Ensure 'volume' is an integer if volume_tick is set
-            if self.marketconfig.volume_tick:
-                if not isinstance(order["volume"], int):
-                    raise TypeError(
-                        f"Order volume {order['volume']} must be an integer when volume_tick is set in market '{market_id}'."
-                    )
+        Volumes are rounded towards zero, so that nobody trades more than offered. A volume below one
+        tick becomes 0. Prices are rounded to the nearest tick. Bids and results are always in MW and €/MWh.
+
+        Args:
+            orderbook (Orderbook): The orderbook, which is changed in place.
+        """
+        for key, tick in (
+            ("volume", self.marketconfig.volume_tick),
+            ("price", self.marketconfig.price_tick),
+        ):
+            if not tick:
+                continue
+            towards_zero = key == "volume"
+            for order in orderbook:
+                if isinstance(order[key], dict):
+                    order[key] = {
+                        start: round_to_tick(value, tick, towards_zero)
+                        for start, value in order[key].items()
+                    }
+                else:
+                    order[key] = round_to_tick(order[key], tick, towards_zero)
+
+    def split_empty_orders(self, orderbook: Orderbook) -> tuple[Orderbook, Orderbook]:
+        """
+        Separates the orders without volume, e.g. below the volume_tick, from the ones to be cleared.
+
+        Linked orders are separated together with their parent. If a product only has orders without
+        volume, they are kept, as the clearing still has to return a price. Markets with nodes need them
+        as well, as they contain the location and the limits of the unit, e.g. for redispatch. Without a
+        volume_tick, no order is separated.
+
+        Args:
+            orderbook (Orderbook): All orders.
+
+        Returns:
+            tuple[Orderbook, Orderbook]: The orders to be cleared and the orders without volume.
+        """
+        if (
+            not self.marketconfig.volume_tick
+            or "node" in self.marketconfig.additional_fields
+        ):
+            return orderbook, []
+
+        def has_volume(order):
+            volume = order["volume"]
+            return any(volume.values() if isinstance(volume, dict) else [volume])
+
+        def product(order):
+            return order["start_time"], order["end_time"], order.get("only_hours")
+
+        products = {product(order) for order in orderbook if has_volume(order)}
+        empty_ids = {o.get("bid_id") for o in orderbook if not has_volume(o)} - {None}
+        # orders linked to a separated order are separated as well, also over several levels
+        while (
+            children := {
+                o.get("bid_id")
+                for o in orderbook
+                if o.get("parent_bid_id") in empty_ids
+            }
+            - empty_ids
+            - {None}
+        ):
+            empty_ids |= children
+
+        orders, separated_orders = [], []
+        for order in orderbook:
+            if has_volume(order):
+                separate = order.get("parent_bid_id") in empty_ids
+            else:
+                separate = product(order) in products
+            (separated_orders if separate else orders).append(order)
+        return orders, separated_orders
 
     def handle_registration(self, content: RegistrationMessage, meta: MetaDict):
         """
@@ -503,6 +551,8 @@ class MarketRole(MarketMechanism, Role):
             agent_addr = sender_addr(meta)
             # Validate the order book
             self.validate_orderbook(orderbook, agent_addr)
+            # all bids are multiples of the ticks before any clearing
+            self.apply_ticks(orderbook)
 
             # Add each validated order to 'all_orders'
             for order in orderbook:
@@ -645,15 +695,21 @@ class MarketRole(MarketMechanism, Role):
             )
         )
 
+        orders, empty_orders = self.split_empty_orders(self.all_orders)
         try:
             (accepted_orderbook, rejected_orderbook, market_meta, flows) = self.clear(
-                self.all_orders, market_products
+                orders, market_products
             )
         except Exception as e:
             logger.error("clearing failed: %s", e)
             raise e
 
         self.all_orders = []
+        # the bidders get a result for each bid, also if it did not take part in the clearing
+        rejected_orderbook = rejected_orderbook + empty_orders
+        prices = {}
+        for product in market_meta:
+            prices.setdefault(product.get("product_start"), product.get("price", 0))
 
         for order in rejected_orderbook:
             if "accepted_volume" not in order and "accepted_price" not in order:
@@ -662,8 +718,7 @@ class MarketRole(MarketMechanism, Role):
                         start: 0.0 for start in order["volume"].keys()
                     }
                     order["accepted_price"] = {
-                        start: market_meta[i]["price"]
-                        for i, start in enumerate(order["volume"].keys())
+                        start: prices.get(start, 0) for start in order["volume"].keys()
                     }
                 else:
                     order["accepted_volume"] = 0.0
@@ -672,14 +727,7 @@ class MarketRole(MarketMechanism, Role):
                     # the matching of meta to product by start_time is sufficient in most cases
                     # but might not be correct if multiple orders with same start (but different end or zone)
                     # exist - in these cases the rejected_bids should be set in the clearing itself
-                    order["accepted_price"] = next(
-                        (
-                            product["price"]
-                            for product in market_meta
-                            if product.get("product_start") == order["start_time"]
-                        ),
-                        0,
-                    )
+                    order["accepted_price"] = prices.get(order["start_time"], 0)
 
         self.open_auctions -= set(market_products)
 

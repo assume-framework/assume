@@ -1,0 +1,7 @@
+name,technology,bidding_DAM,max_power,min_power,unit_operator,node
+demand_DE_LU,inflex_demand,demand_energy_naive,100000,0,Demand DE_LU,DE_LU
+demand_BE,inflex_demand,demand_energy_naive,100000,0,Demand BE,BE
+demand_FR,inflex_demand,demand_energy_naive,100000,0,Demand FR,FR
+demand_NL,inflex_demand,demand_energy_naive,100000,0,Demand NL,NL
+demand_DK1,inflex_demand,demand_energy_naive,100000,0,Demand DK1,DK1
+demand_ES,inflex_demand,demand_energy_naive,100000,0,Demand ES,ES

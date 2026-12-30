@@ -22,7 +22,7 @@ A full list of configurations and explanation of the :meth:`assume.common.market
   minimum_bid_price             min allowed bidding price
   maximum_bid_volume            the largest valid volume for a single bid
   additional_fields             list of additional fields to base bid
-  volume_tick                   step increments of volume
+  volume_tick                   step increments of volume, also the minimum volume of a bid
   price_tick                    step increments of price
   volume_unit                   string for visualization of volume
   price_unit                    string for visualization of price
@@ -38,10 +38,14 @@ Here, a description of all options and the usage is given.
 The `opening_hours` is a recurrence rule which defines when the market is open.
 The `opening_duration` is a timedelta which defines how long the market is open. This can be used to leave time for negotiation in the agents.
 The `market_mechanism` is the name of the clearing method used for this market, and is mapped to the actual clearing_function in the initialization.
+Its own options are part of the `param_dict`. For `complex_clearing`, these are e.g. the solver, the accepted gap and the network. They are listed in :py:class:`assume.markets.clearing_algorithms.complex_clearing.ComplexClearingRole`, and :ref:`network_setups` shows how to connect zones with transfer capacities and `flow_based_regions`.
 The `minimum_bid_price`, `maximum_bid_price` and `maximum_bid_volume` are constraints for bids. All Bids of the sent orderbook are rejected and not considered for clearing if one or more are not in these bounds.
 An agent receives a "Rejected" message if this is the case.
 The `additional_fields` is a list of additional fields which are used to base the bid on.
-The `price_tick` and `volume_tick` is the step increment of volume, which ensures that only integers are used for calculation.
+The `volume_tick` and `price_tick` are the step increments of volume and price, e.g. 0.1 MW and 0.01 €/MWh. Bids and results are always in MW and €/MWh.
+When the market receives a bid, it rounds the volume towards zero and the price to the nearest tick. Bids with less than one `volume_tick`, and bids linked to them, do not take part in the clearing and are returned as rejected,
+except in markets with the additional field `node`, where e.g. the redispatch needs all units. The merit order clearing calculates with whole numbers of ticks, so rounding errors cannot set the price.
+Accepted volumes of `complex_clearing`, `nodal_clearing` and `redispatch` may be fractions of a tick. Without ticks, bids are not changed and rounding errors can affect the results.
 The `price_unit` and `volume_unit` are strings for visualization of price.
 The `supports_get_unmatched` is a boolean which defines if the market supports the handle_get_unmatched method, which allows agents to look into the current market orderbook, as it is the case, mostly on continuous markets.
 The `maximum_gradient` is the maximum allowed change between bids from one hour to the next one - only relevant if the count of market products is greater than 1.

@@ -6,15 +6,11 @@ import math
 from datetime import datetime, timedelta
 
 import pandas as pd
-import pyomo.environ as pyo
 from dateutil import rrule as rr
 
 from assume.common.market_objects import MarketConfig, MarketProduct
 from assume.common.utils import get_available_products
-from assume.markets.clearing_algorithms import (
-    ComplexClearingRole,
-    complex_clearing,
-)
+from assume.markets.clearing_algorithms import ComplexClearingRole
 
 from .utils import extend_orderbook
 
@@ -36,23 +32,6 @@ simple_dayahead_auction_config = MarketConfig(
     market_mechanism="complex_clearing",
 )
 eps = 1e-4
-
-
-def test_empty_energy_balance_is_feasible():
-    timestamp = datetime(2019, 1, 1, 23)
-    model = pyo.ConcreteModel()
-
-    complex_clearing.market_clearing_opt_constraints(
-        model=model,
-        orders=[],
-        market_products=[(timestamp, timestamp + timedelta(hours=1), [])],
-        mode="default",
-        with_linked_bids=False,
-        incidence_matrix=None,
-        lines=None,
-    )
-
-    assert model.energy_balance["node0", timestamp].expr is pyo.Constraint.Feasible
 
 
 def test_complex_clearing():
@@ -104,28 +83,9 @@ def test_market_coupling():
         "bid_type",
         "node_id",
     ]
-    # Create a dictionary with the data
-    nodes = {
-        "name": ["node1", "node2"],
-        "v_nom": [380.0, 380.0],
-    }
-
-    # Convert the dictionary to a Pandas DataFrame with 'name' as the index
-    nodes = pd.DataFrame(nodes).set_index("name")
-
-    # Create a dictionary with the data
-    lines = {
-        "name": ["line_1"],
-        "bus0": ["node1"],
-        "bus1": ["node2"],
-        "s_nom": [500.0],
-    }
-
-    # Convert the dictionary to a Pandas DataFrame
-    lines = pd.DataFrame(lines)
-
-    grid_data = {"buses": nodes, "lines": lines}
-    market_config.param_dict["grid_data"] = grid_data
+    market_config.param_dict["atc_data"] = pd.DataFrame(
+        {"node1->node2": [500.0], "node2->node1": [500.0]}
+    )
 
     next_opening = market_config.opening_hours.after(datetime(2005, 6, 1))
     products = get_available_products(market_config.market_products, next_opening)
@@ -188,32 +148,10 @@ def test_market_coupling_directional_capacities():
         "bid_type",
         "node_id",
     ]
-    # Create a dictionary with the data
-    nodes = {
-        "name": ["node1", "node2"],
-        "v_nom": [380.0, 380.0],
-    }
-
-    # Convert the dictionary to a Pandas DataFrame with 'name' as the index
-    nodes = pd.DataFrame(nodes).set_index("name")
-
-    # Create a dictionary with lines having explicit directional capacities
-    # Flow from node2 to node1 will be limited to 300 (s_nom_reverse)
-    # Flow from node1 to node2 is allowed up to 1000 (s_nom_forward)
-    lines = {
-        "name": ["line_1"],
-        "bus0": ["node1"],
-        "bus1": ["node2"],
-        "s_nom": [500.0],
-        "s_nom_forward": [1000.0],
-        "s_nom_reverse": [300.0],
-    }
-
-    # Convert the dictionary to a Pandas DataFrame
-    lines = pd.DataFrame(lines)
-
-    grid_data = {"buses": nodes, "lines": lines}
-    market_config.param_dict["grid_data"] = grid_data
+    # exports of node2 to node1 are limited to 300 MW, the other direction to 1000 MW
+    market_config.param_dict["atc_data"] = pd.DataFrame(
+        {"node1->node2": [1000.0], "node2->node1": [300.0]}
+    )
     market_config.param_dict["log_flows"] = True
 
     next_opening = market_config.opening_hours.after(datetime(2005, 6, 1))
@@ -268,73 +206,7 @@ def test_market_coupling_directional_capacities():
 
     # Check that recorded flows reflect the directional capacities (flow is node1 -> node2 so it's negative)
     # The flow limit from node2 to node1 is -300
-    assert math.isclose(flows[(products[0][0], 0)], -300, abs_tol=eps)
-
-    market_config.param_dict = {}
-
-
-def test_market_coupling_zonal_directional_capacities():
-    market_config = simple_dayahead_auction_config
-    h = 2
-    market_config.market_products = [
-        MarketProduct(timedelta(hours=1), h, timedelta(hours=1))
-    ]
-    market_config.additional_fields = [
-        "bid_type",
-        "node_id",
-    ]
-    nodes = {
-        "name": ["bus1", "bus2"],
-        "zone_id": ["zone1", "zone2"],
-        "v_nom": [380.0, 380.0],
-    }
-    nodes = pd.DataFrame(nodes).set_index("name")
-
-    lines = {
-        "name": ["line_1"],
-        "bus0": ["bus1"],
-        "bus1": ["bus2"],
-        "s_nom": [500.0],
-        "s_max_pu": [0.8],
-        "s_nom_forward": [1000.0],
-        "s_nom_reverse": [300.0],
-    }
-    lines = pd.DataFrame(lines)
-
-    grid_data = {"buses": nodes, "lines": lines}
-    market_config.param_dict["grid_data"] = grid_data
-    market_config.param_dict["zones_identifier"] = "zone_id"
-    market_config.param_dict["log_flows"] = True
-
-    next_opening = market_config.opening_hours.after(datetime(2005, 6, 1))
-    products = get_available_products(market_config.market_products, next_opening)
-
-    orderbook = []
-    orderbook = extend_orderbook(
-        products, volume=-1000, price=3000, orderbook=orderbook, node="zone1"
-    )
-    orderbook = extend_orderbook(
-        products, volume=-200, price=3000, orderbook=orderbook, node="zone2"
-    )
-    orderbook = extend_orderbook(products, 1000, 100, orderbook, node="zone1")
-    orderbook = extend_orderbook(products, 1000, 50, orderbook, node="zone2")
-
-    mr = ComplexClearingRole(market_config)
-    accepted_orders, rejected_orders, meta, flows = mr.clear(orderbook, products)
-
-    # Effective reverse capacity is s_nom_reverse * s_max_pu = 300 * 0.8 = 240
-    # Local supply at zone1 is 1000 - 240 = 760
-    assert math.isclose(meta[0]["supply_volume"], 760, abs_tol=eps)
-    assert math.isclose(meta[0]["demand_volume"], 1000, abs_tol=eps)
-    assert math.isclose(meta[0]["price"], 100, abs_tol=eps)
-
-    # Local supply at zone2 is 200 + 240 = 440
-    assert math.isclose(meta[2]["supply_volume"], 440, abs_tol=eps)
-    assert math.isclose(meta[2]["demand_volume"], 200, abs_tol=eps)
-    assert math.isclose(meta[2]["price"], 50, abs_tol=eps)
-
-    # Flow is -240 (zone2 -> zone1)
-    assert math.isclose(flows[(products[0][0], 0)], -240, abs_tol=eps)
+    assert math.isclose(flows[(products[0][0], "node1->node2")], -300, abs_tol=eps)
 
     market_config.param_dict = {}
 
@@ -349,29 +221,11 @@ def test_market_coupling_with_island():
         "bid_type",
         "node_id",
     ]
-    # Create a dictionary with the data
-    nodes = {
-        "name": ["node1", "node2", "node3"],
-        "v_nom": [380.0, 380.0, 380.0],
-    }
-
-    # Convert the dictionary to a Pandas DataFrame with 'name' as the index
-    nodes = pd.DataFrame(nodes).set_index("name")
-
-    # Create a dictionary with the data
-    lines = {
-        "name": ["line_1"],
-        "bus0": ["node1"],
-        "bus1": ["node2"],
-        "s_nom": [500.0],
-    }
-
-    # Convert the dictionary to a Pandas DataFrame
-    lines = pd.DataFrame(lines)
-    lines.set_index("name", inplace=True)
-
-    grid_data = {"buses": nodes, "lines": lines}
-    market_config.param_dict["grid_data"] = grid_data
+    # node3 is not connected
+    atcs = pd.DataFrame({"node1->node2": [500.0], "node2->node1": [500.0]})
+    nodes = pd.DataFrame(index=["node1", "node2", "node3"])
+    market_config.param_dict["grid_data"] = {"buses": nodes}
+    market_config.param_dict["atc_data"] = atcs
 
     next_opening = market_config.opening_hours.after(datetime(2005, 6, 1))
     products = get_available_products(market_config.market_products, next_opening)
@@ -429,22 +283,9 @@ def test_market_coupling_with_island():
     assert math.isclose(accepted_orders[5]["accepted_volume"], 400, abs_tol=eps)
     assert math.isclose(accepted_orders[5]["accepted_price"], 3000, abs_tol=eps)
 
-    # add a new line between node2 and node3
-    lines = pd.concat(
-        [
-            lines,
-            pd.DataFrame(
-                {
-                    "name": ["line_2"],
-                    "bus0": ["node2"],
-                    "bus1": ["node3"],
-                    "s_nom": [200.0],
-                },
-            ).set_index("name"),
-        ]
-    )
-    grid_data = {"buses": nodes, "lines": lines}
-    market_config.param_dict["grid_data"] = grid_data
+    # connect node3 with node2
+    atcs = atcs.assign(**{"node2->node3": 200.0, "node3->node2": 200.0})
+    market_config.param_dict["atc_data"] = atcs
 
     mr = ComplexClearingRole(market_config)
     accepted_orders, rejected_orders, meta, flows = mr.clear(orderbook, products)
@@ -508,7 +349,8 @@ def test_complex_clearing_BB():
     mr = ComplexClearingRole(market_config)
     accepted_orders, rejected_orders, meta, flows = mr.clear(orderbook, products)
     # accept only cheapes simple bids
-    assert math.isclose(meta[0]["price"], 50, abs_tol=eps)
+    # middle between the last accepted and the next order
+    assert math.isclose(meta[0]["price"], 75, abs_tol=eps)
     assert rejected_orders[1]["agent_addr"] == "block_gen7"
     assert math.isclose(
         rejected_orders[1]["accepted_volume"][products[0][0]], 0, abs_tol=eps
@@ -558,10 +400,11 @@ def test_complex_clearing_BB():
     mr = ComplexClearingRole(market_config)
     accepted_orders, rejected_orders, meta, flows = mr.clear(orderbook, products)
 
-    assert math.isclose(meta[0]["price"], 39, abs_tol=eps)
-    assert math.isclose(meta[1]["price"], 50, abs_tol=eps)
-    # block bid should be rejected, because surplus is 89-90=-1
-    assert rejected_orders[1]["agent_addr"], "block_gen7"
+    # block bid should be rejected, because its surplus would be 89-90=-1. Without it, the
+    # prices are in the middle between the last accepted and the next order
+    assert math.isclose(meta[0]["price"], (39 + 100) / 2, abs_tol=eps)
+    assert math.isclose(meta[1]["price"], (50 + 100) / 2, abs_tol=eps)
+    assert rejected_orders[1]["agent_addr"] == "block_gen7"
     assert math.isclose(
         rejected_orders[1]["accepted_volume"][products[0][0]], 0, abs_tol=eps
     )
@@ -576,18 +419,12 @@ def test_complex_clearing_BB():
 
     mr = ComplexClearingRole(market_config)
     accepted_orders, rejected_orders, meta, flows = mr.clear(orderbook, products)
-    assert math.isclose(meta[0]["price"], 40, abs_tol=eps)
-    assert math.isclose(meta[1]["price"], 50, abs_tol=eps)
-    # the acceptance depends on the solver:
-    # if solver is glpk, the bid is rejected, if it's gurobi, its accepted
-
-    # assert rejected_orders[1]["agent_addr"] == "block_gen7"
-    # assert math.isclose(
-    #     rejected_orders[1]["accepted_volume"][products[0][0]], 0, abs_tol=eps
-    # )
-    # assert math.isclose(
-    #     rejected_orders[1]["accepted_price"][products[0][0]], 40, abs_tol=eps
-    # )
+    # Accepting or rejecting the block gives the same surplus, so this depends on the solver.
+    # With the block, the simple bids are partially accepted and set the price.
+    is_accepted = "block_gen7" in [order["agent_addr"] for order in accepted_orders]
+    prices = (40, 50) if is_accepted else (70, 75)
+    assert math.isclose(meta[0]["price"], prices[0], abs_tol=eps)
+    assert math.isclose(meta[1]["price"], prices[1], abs_tol=eps)
     assert mr.all_orders == []
 
     # introducing profile block order by increasing the volume for the hour with a higher mcp

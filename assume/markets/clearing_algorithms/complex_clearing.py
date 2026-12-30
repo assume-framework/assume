@@ -6,339 +6,42 @@ import logging
 from datetime import timedelta
 from operator import itemgetter
 
-import pandas as pd
-import pyomo.environ as pyo
+import numpy as np
 from mango import AgentAddress
-from pyomo.opt import OptSolver, SolverFactory, TerminationCondition
 
 from assume.common.market_objects import MarketConfig, MarketProduct, Orderbook
 from assume.common.utils import (
-    create_incidence_matrix,
-    get_supported_solver_pyomo,
-    sum_line_capacities,
+    get_available_products,
+    get_supported_solver_linopy,
 )
 from assume.markets.base_market import MarketRole
-
-# Set the log level to WARNING
-logging.getLogger("pyomo").setLevel(logging.WARNING)
-logging.getLogger("gurobipy").setLevel(logging.WARNING)
+from assume.markets.clearing_algorithms.market_coupling.algorithm import (
+    CouplingResult,
+    MarketCoupling,
+)
+from assume.markets.clearing_algorithms.market_coupling.data import (
+    RATIO_TOLERANCE,
+    Network,
+)
+from assume.markets.clearing_algorithms.market_coupling.network import (
+    CouplingNetwork,
+    FlowBasedRegion,
+    TransferCapacities,
+)
 
 logger = logging.getLogger(__name__)
-
-EPS = 1e-4
-
-
-def market_clearing_opt_constraints(
-    model: pyo.ConcreteModel,
-    orders: Orderbook,
-    market_products: list[MarketProduct],
-    mode: str,
-    with_linked_bids: bool,
-    incidence_matrix: pd.DataFrame,
-    lines: pd.DataFrame,
-    directional_capacities: pd.DataFrame = None,
-):
-    """
-    Adds the constraints to the model.
-    Used by :meth:`market_clearing_opt`.
-    """
-    # Set nodes and lines based on the incidence matrix and lines DataFrame
-    if incidence_matrix is not None:
-        nodes = list(incidence_matrix.index)
-        line_ids = list(incidence_matrix.columns)
-    else:
-        nodes = ["node0"]
-        line_ids = ["line0"]
-
-    # add dual suffix to the model (we need this to extract the market clearing prices later)
-    # if mode is not 'with_min_acceptance_ratio', otherwise the dual suffix is added later
-    if mode != "with_min_acceptance_ratio":
-        model.dual = pyo.Suffix(direction=pyo.Suffix.IMPORT_EXPORT)
-
-    model.T = pyo.Set(
-        initialize=[market_product[0] for market_product in market_products],
-        doc="timesteps",
-    )
-
-    model.sBids = pyo.Set(
-        initialize=[order["bid_id"] for order in orders if order["bid_type"] == "SB"],
-        doc="simple_bids",
-    )
-
-    model.bBids = pyo.Set(
-        initialize=[
-            order["bid_id"] for order in orders if order["bid_type"] in ["BB", "LB"]
-        ],
-        doc="block_bids",
-    )
-
-    model.nodes = pyo.Set(initialize=nodes, doc="nodes")
-    model.lines = pyo.Set(initialize=line_ids, doc="lines")
-
-    # decision variables for the acceptance ratio of simple and block bids (including linked bids)
-    model.xs = pyo.Var(
-        model.sBids,
-        domain=pyo.NonNegativeReals,
-        bounds=(0, 1),
-        doc="simple_bid_acceptance",
-    )
-
-    model.xb = pyo.Var(
-        model.bBids,
-        domain=pyo.NonNegativeReals,
-        bounds=(0, 1),
-        doc="block_bid_acceptance",
-    )
-
-    # decision variables that define flows between nodes
-    # assuming the orders contain the node and are collected in nodes
-    if incidence_matrix is not None:
-        # Decision variables for flows on each line at each timestep
-        model.flows = pyo.Var(model.T, model.lines, domain=pyo.Reals, doc="power_flows")
-
-    if mode == "with_min_acceptance_ratio":
-        model.Bids = pyo.Set(
-            initialize=[order["bid_id"] for order in orders], doc="all_bids"
-        )
-        # decision variables for the acceptance as binary variable
-        model.x = pyo.Var(
-            model.Bids,
-            domain=pyo.Binary,
-            doc="bid_accepted",
-        )
-
-        # add minimum acceptance ratio constraints
-        model.mar_constr = pyo.ConstraintList()
-        for order in orders:
-            if order["min_acceptance_ratio"] is None:
-                continue
-            elif order["bid_type"] == "SB":
-                model.mar_constr.add(
-                    model.xs[order["bid_id"]]
-                    >= order["min_acceptance_ratio"] * model.x[order["bid_id"]]
-                )
-                model.mar_constr.add(
-                    model.xs[order["bid_id"]] <= model.x[order["bid_id"]]
-                )
-
-            elif order["bid_type"] in ["BB", "LB"]:
-                model.mar_constr.add(
-                    model.xb[order["bid_id"]]
-                    >= order["min_acceptance_ratio"] * model.x[order["bid_id"]]
-                )
-                model.mar_constr.add(
-                    model.xb[order["bid_id"]] <= model.x[order["bid_id"]]
-                )
-
-    # limit the acceptance of child bids by the acceptance of their parent bid
-    if with_linked_bids:
-        model.linked_bid_constr = pyo.ConstraintList()
-        for order in orders:
-            if "parent_bid_id" in order.keys() and order["parent_bid_id"] is not None:
-                parent_bid_id = order["parent_bid_id"]
-                model.linked_bid_constr.add(
-                    model.xb[order["bid_id"]] <= model.xb[parent_bid_id]
-                )
-
-    # Function to calculate the balance for each node and time
-    def energy_balance_rule(model, node, t):
-        """
-        Calculate the energy balance for a given node and time.
-
-        This function calculates the energy balance for a specific node and time in a complex clearing algorithm. It iterates over the orders and adjusts the balance expression based on the bid type. It also adjusts the flow subtraction to account for actual connections if an incidence matrix is provided.
-
-        Args:
-            model: The complex clearing model.
-            node: The node for which to calculate the energy balance.
-            t: The time for which to calculate the energy balance.
-
-        Returns:
-            bool: True if the energy balance is zero, False otherwise.
-        """
-        balance_expr = []  # Initialize the balance expression as empty list
-        # Iterate over orders to adjust the balance expression based on bid type
-        for order in orders:
-            if (
-                order["bid_type"] == "SB"
-                and order["node"] == node
-                and order["start_time"] == t
-            ):
-                balance_expr.append(order["volume"] * model.xs[order["bid_id"]])
-            elif order["bid_type"] in ["BB", "LB"] and order["node"] == node:
-                for start_time, volume in order["volume"].items():
-                    if start_time == t:
-                        balance_expr.append(volume * model.xb[order["bid_id"]])
-
-        # Add contributions from line flows based on the incidence matrix
-        if incidence_matrix is not None:
-            for line in model.lines:
-                incidence_value = incidence_matrix.loc[node, line]
-                if incidence_value != 0:
-                    balance_expr.append(incidence_value * model.flows[t, line])
-
-        # if the balance expression is empty, we return a feasible constraint instead of a zero balance constraint, which would cause pyomo to fail
-        if not balance_expr:
-            return pyo.Constraint.Feasible
-        return pyo.quicksum(balance_expr) == 0
-
-    # Add the energy balance constraints for each node and time period using the rule
-    # Define the energy balance constraint using two indices (node and time)
-    model.energy_balance = pyo.Constraint(
-        model.nodes, model.T, rule=energy_balance_rule
-    )
-
-    if incidence_matrix is not None:
-        # add NTCs
-        model.transmission_constr = pyo.ConstraintList()
-        for t in model.T:
-            for line in model.lines:
-                # If precomputed directional capacities are provided, use them
-                if (
-                    directional_capacities is not None
-                    and line in directional_capacities.index
-                ):
-                    s_max_pu = (
-                        directional_capacities.at[line, "s_max_pu"]
-                        if "s_max_pu" in directional_capacities.columns
-                        and not pd.isna(directional_capacities.at[line, "s_max_pu"])
-                        else 1.0
-                    )
-                    cap_forward = (
-                        directional_capacities.at[line, "cap_forward"] * s_max_pu
-                    )
-                    cap_reverse = (
-                        directional_capacities.at[line, "cap_reverse"] * s_max_pu
-                    )
-                    model.transmission_constr.add(model.flows[t, line] <= cap_forward)
-                    model.transmission_constr.add(model.flows[t, line] >= -cap_reverse)
-                else:
-                    # s_max_pu might also be time variant. but for now we assume it is static
-                    s_max_pu = (
-                        lines.at[line, "s_max_pu"]
-                        if lines is not None
-                        and "s_max_pu" in lines.columns
-                        and not pd.isna(lines.at[line, "s_max_pu"])
-                        else 1.0
-                    )
-                    capacity = lines.at[line, "s_nom"] * s_max_pu
-                    # Limit the flow on each line (symmetric fallback)
-                    model.transmission_constr.add(model.flows[t, line] <= capacity)
-                    model.transmission_constr.add(model.flows[t, line] >= -capacity)
-
-
-def market_clearing_opt_objective(model: pyo.ConcreteModel, orders: Orderbook):
-    """
-    Define the objective function as cost minimization
-    Used by :meth:`market_clearing_opt`
-    """
-    obj_expr = 0
-    for order in orders:
-        if order["bid_type"] == "SB":
-            obj_expr += order["price"] * order["volume"] * model.xs[order["bid_id"]]
-        elif order["bid_type"] in ["BB", "LB"]:
-            for start_time, volume in order["volume"].items():
-                obj_expr += order["price"] * volume * model.xb[order["bid_id"]]
-
-    model.objective = pyo.Objective(expr=obj_expr, sense=pyo.minimize)
-
-
-def market_clearing_opt(
-    orders: Orderbook,
-    market_products: list[MarketProduct],
-    mode: str,
-    with_linked_bids: bool,
-    incidence_matrix: pd.DataFrame = None,
-    lines: pd.DataFrame = None,
-    directional_capacities: pd.DataFrame = None,
-    solver: OptSolver = None,
-    solver_options: dict = {},
-    func_constraints=market_clearing_opt_constraints,
-    func_objective=market_clearing_opt_objective,
-):
-    """
-    Sets up and solves the market clearing optimization problem.
-
-    Args:
-        orders (Orderbook): The list of the orders.
-        market_products (list[MarketProduct]): The products to be traded.
-        mode (str): The mode of the market clearing determining whether the minimum acceptance ratio is considered.
-        with_linked_bids (bool): Whether the market clearing should include linked bids.
-        incidence_matrix (pd.DataFrame): The directed incidence matrix of the network.
-        lines (pd.DataFrame): The lines and their capacities of the network.
-        solver (pyomo.opt.OptSolver): Specifies the solver instance to be used for the optimization problem.
-        solver_options (dict): Additional solver options.
-        func_constraints: The function that is executed to add the constraints to the model. Defaults to :meth:`market_clearing_opt_constraints`.
-        func_objective: The function that is executed to add the objective function to the model. Defaults to :meth:`market_clearing_opt_objective`.
-
-    Returns:
-        tuple[pyomo.core.base.PyomoModel.ConcreteModel, pyomo.opt.results.SolverResults]: The solved pyomo model and the solver results
-
-    Note:
-        The problem is formulated as a mixed-integer linear program (MILP) and solved using the pyomo package.
-        The objective function is to maximize the social welfare and defined as the sum of the product of the price, volume, and acceptance ratio of each order.
-        The decision variables are given by the acceptance ratio of each order bounded by 0 and 1 and the acceptance as a binary variable.
-
-        The energy balance constraint ensures that the sum of the accepted volumes of all orders is zero.
-        The acceptance of each order is bounded by 0 and 1.
-
-        If the mode is 'with_min_acceptance_ratio', the minimum acceptance ratio is considered.
-        The minimum acceptance ratio is defined as the ratio of the minimum volume to accept to the total volume of the order.
-
-        If linked bids are considered, the acceptance of a child bid is bounded by the acceptance of its parent bid.
-
-        The market clearing is solved using pyomo with the specified solver_name (HIGHS is used by default).
-        If the specified solver is not available, the model is solved using available solver.
-        If none of the solvers are available, an exception is raised.
-
-        After solving the model, the acceptance of each order is fixed to the value in the solution and the model is solved again.
-        This removes all binary variables from the model and allows to extract the market clearing prices from the dual variables of the energy balance constraint.
-
-    """
-    model = pyo.ConcreteModel()
-
-    func_constraints(
-        model,
-        orders,
-        market_products,
-        mode,
-        with_linked_bids,
-        incidence_matrix,
-        lines,
-        directional_capacities,
-    )
-
-    func_objective(model, orders)
-
-    # Solve the model
-    instance = model.create_instance()
-    results = solver.solve(instance, options=solver_options)
-
-    # Fix all model.x to the values in the solution
-    if mode == "with_min_acceptance_ratio":
-        # Add dual suffix to the model (needed to extract duals later)
-        instance.dual = pyo.Suffix(direction=pyo.Suffix.IMPORT_EXPORT)
-
-        for bid_id in instance.Bids:
-            # Fix the binary variable to its value
-            value = instance.x[bid_id].value
-            if value is not None:
-                value = 1 if value >= 0.99 else 0
-            instance.x[bid_id].fix(value)
-            # Change the domain to Reals (or appropriate continuous domain)
-            instance.x[bid_id].domain = pyo.Reals
-
-        # Resolve the model
-        results = solver.solve(instance, options=solver_options)
-
-    return instance, results
 
 
 class ComplexClearingRole(MarketRole):
     """
     This class defines an optimization-based market clearing algorithm with support for complex bid types,
-    including block bids, linked bids, minimum acceptance ratios, and profiled volumes. It supports network
-    representations (through Net Transfer Capacities) with either zonal or nodal configurations, enabling the modeling of complex markets with
-    multiple zones based on a transport model.
+    including block bids, linked bids, exclusive groups, minimum acceptance ratios, and profiled volumes. Several zones can be
+    coupled with available transfer capacities and flow-based regions.
+
+    The rules follow EUPHEMIA, the algorithm of the European day-ahead market: The selection of blocks maximizes the
+    economic surplus, all orders of a zone and product get the same price, and no block is accepted at a loss.
+    If no prices within the price limits fit to any selection of blocks (scarcity in a flow-based region), the prices are cut off at the limits and a warning is logged.
+    Blocks can be rejected although they are in the money. See :mod:`assume.markets.clearing_algorithms.market_coupling.algorithm`.
 
     The market clearing algorithm accepts additional arguments via the ``param_dict`` in the market configuration.
 
@@ -347,14 +50,20 @@ class ComplexClearingRole(MarketRole):
 
     Attributes:
         marketconfig (MarketConfig): The market configuration.
-        incidence_matrix (pd.DataFrame): The directed incidence matrix representing the power network connections (definition according to Wikipedia https://en.wikipedia.org/wiki/Incidence_matrix)
-        nodes (list): List of nodes or zones in the network, depending on the selected representation.
+        nodes (list): The zones of the market.
+        network (CouplingNetwork | None): The transfer capacities and flow-based regions between the zones.
 
     Supported Parameters in ``param_dict``:
-        - ``solver_name`` (str): Specifies the solver_name to be used for the optimization problem. Default is `'appsi_highs'`.
-        - ``log_flows`` (bool): Indicates whether to log the power flows on the lines. Default is `False`.
+        - ``solver_name`` (str): Name of a solver supported by linopy. Default is `'highs'`.
+        - ``solver_options`` (dict): Additional options for this solver.
+        - ``optimality_gap`` (float): Accepted distance to the highest possible economic surplus in € per MWh of demand. Default is `0.003`.
+        - ``max_rounds`` (int): How often blocks are selected again if no prices support them. By default 30 for up to 100 blocks, otherwise 5, and 1 for more than 30,000 orders. The default also stops after five rounds without a better result or 1,000 linear problems.
+        - ``log_flows`` (bool): Indicates whether to log the power flows over the borders. Default is `False`.
         - ``pricing_mechanism`` (str): Defines the pricing mechanism to be used. Default is `'pay_as_clear'`, with an alternative option of `'pay_as_bid'`.
-        - ``zones_identifier`` (str): The key in the bus data that identifies the zone each bus belongs to. Used for zonal representation.
+        - ``atc_path`` (str): CSV file with the available transfer capacities, relative to the scenario folder.
+        - ``flow_based_regions`` (dict): The flow-based regions, see below.
+        - ``zones_identifier`` (str): Column of ``buses.csv`` with the zone of each bus, if units are at buses. This needs ``network_path``.
+        - ``atc_data`` (pd.DataFrame) and ``flow_based_data`` (dict): The content of these files. The CSV loader reads them, other users can set them directly.
 
     Example market configuration:
 
@@ -362,92 +71,123 @@ class ComplexClearingRole(MarketRole):
 
         market_mechanism: complex_clearing
         param_dict:
-            solver_name: appsi_highs
+            solver_name: highs
             log_flows: true
             pricing_mechanism: pay_as_clear
-            zones_identifier: zone_id
+            atc_path: atcs.csv
 
-    Network Representations:
-        - **Zonal Representation**: The network is divided into zones, and the incidence matrix represents the connections between these zones.
-            - If a ``zones_identifier`` is provided, buses are grouped into zones based on this identifier.
-            - The incidence matrix is constructed to represent the power connections between these zones.
-            - The total transfer capacity between zones is determined by the sum of the capacities of the lines connecting the zones.
+    Order types:
+        - ``SB``: single order for one product.
+        - ``BB``: block order with a volume for each product and one acceptance ratio.
+        - ``LB``: block order with the additional field ``parent_bid_id``. Its acceptance ratio is not higher than the one of the parent. A family has up to seven generations, as at EPEX SPOT and Nord Pool.
 
-        - **Nodal Representation**: If no ``zones_identifier`` is provided, each bus is treated as a separate node, and the incidence matrix represents the connections between these nodes.
+        With the additional field ``min_acceptance_ratio``, orders are rejected or accepted with at least this ratio.
+        Blocks with the same ``exclusive_group_id`` share a total acceptance ratio of 1.
+
+    Exchange between zones:
+        Zones exchange power within transfer capacities, a flow-based region, or both. The physical lines of a grid (``lines.csv``) are not used, see ``nodal_clearing`` and ``redispatch`` for them.
+
+        - **Transfer capacities** (``atc_path``): One row for each time and one column in MW for each direction of a border, e.g. ``FR->ES`` and ``ES->FR``. A direction without a column has no capacity.
+        - **Flow-based regions**: The exchange is limited by critical network elements. For each region, ``flow_based_regions`` contains:
+            - ``file_path``: CSV file, relative to the scenario folder. Each row is one element at one time, with its name (``cnec``), the remaining available margin in MW (``ram``) and one PTDF for each zone and virtual hub, in a column with the name of the zone or hub.
+            - ``virtual_hubs`` (optional): The ends of borders which are connected to a virtual hub with its own PTDF instead of the zone. ``DE->BE: ALDE`` is the end in DE of the border between DE and BE. This is advanced hybrid coupling for borders to other zones, and is also used for direct current lines within a region like ALEGrO. Without a hub, the border is connected to the zone. This is standard hybrid coupling with margins that already contain the expected flow, like published ones.
+            - ``synchronous_areas`` (optional): Name of the area for zones in other synchronous areas, e.g. DK1 in the Nordic region. They can only exchange power over direct current lines.
+        - **Time**: Both files have a column ``datetime``. A row is valid for the time step of the file, which can be longer than a product, e.g. one hour for products of 15 minutes. Times without a time zone are UTC. Without this column, the values are constant.
+        - Names, values and the coverage of all auctions are checked before the simulation starts, and the resulting coupling of each border is logged (level ``INFO``).
     """
 
     def __init__(self, marketconfig: MarketConfig):
         super().__init__(marketconfig)
-        self.solver_name = get_supported_solver_pyomo(
-            marketconfig.param_dict.get("solver_name", "appsi_highs")
-        )
-        self.solver = SolverFactory(self.solver_name)
-        self.solver_options = {}
-        if self.solver_name == "gurobi":
-            self.solver_options = {
-                "cutoff": -1.0,
-                "MIPGap": EPS,
-            }
+        param_dict = marketconfig.param_dict
+        self.solver_name = get_supported_solver_linopy(param_dict.get("solver_name"))
+        self.solver_options = param_dict.get("solver_options") or {}
+        self.optimality_gap = float(param_dict.get("optimality_gap", 0.003))
+        self.max_rounds = param_dict.get("max_rounds")
+        if self.max_rounds is not None and self.max_rounds < 1:
+            raise ValueError(f"Invalid max_rounds {self.max_rounds}, use at least 1")
+        self.log_flows = param_dict.get("log_flows", False)
+        self.pricing_mechanism = param_dict.get("pricing_mechanism", "pay_as_clear")
+        if self.pricing_mechanism not in ("pay_as_clear", "pay_as_bid"):
+            raise ValueError(f"Invalid pricing mechanism {self.pricing_mechanism}")
 
-        # Define grid data
+        # zones of the market, and the zone of each bus
         self.nodes = ["node0"]
-        self.zones_id = None
-        self.incidence_matrix = None
-        self.lines = None
-        self.directional_capacities = None
+        self.node_to_zone: dict = {}
+        self.network: CouplingNetwork | None = None
+        self._read_grid()
 
-        if self.grid_data:
-            self.lines = self.grid_data["lines"]
-            buses = self.grid_data["buses"]
+    def _read_grid(self) -> None:
+        """
+        Reads the zones, transfer capacities and flow-based regions.
 
-            if "x" in self.lines.columns:
-                logger.warning(
-                    "Warning: 'lines.csv' contains reactances 'x' but this clearing is based on Net Transfer Capacities only (Transport model). Use 'nodal_clearing' to include a linear OPF."
-                )
-
-            self.zones_id = self.marketconfig.param_dict.get("zones_identifier")
-            self.node_to_zone = None
-
-            # Generate the incidence matrix and set the nodes based on zones or individual buses
-            if self.zones_id:
-                # Zonal Case
-                self.incidence_matrix = create_incidence_matrix(
-                    self.lines, buses, zones_id=self.zones_id
-                )
-                self.nodes = buses[self.zones_id].unique()
-                self.node_to_zone = buses[self.zones_id].to_dict()
-            else:
-                # Nodal Case
-                self.incidence_matrix = create_incidence_matrix(self.lines, buses)
-                self.nodes = buses.index.values
-
-            # Pre-compute directional capacities for use in the clearing constraints
-            self.directional_capacities = sum_line_capacities(
-                self.lines,
-                self.incidence_matrix,
-                node_mapping=self.node_to_zone,
+        Raises:
+            ValueError: If the input is not consistent or does not cover all auctions.
+        """
+        param_dict = self.marketconfig.param_dict
+        market_id = self.marketconfig.market_id
+        buses = (self.grid_data or {}).get("buses")
+        zones_id = param_dict.get("zones_identifier")
+        zones = None
+        if buses is not None:
+            zone_of_bus = buses[zones_id] if zones_id else buses.index.to_series()
+            zones = list(dict.fromkeys(map(str, zone_of_bus)))
+            # orders contain either the bus or the zone, names in the files are always text
+            names = {zone: zone for zone in zone_of_bus} | zone_of_bus.to_dict()
+            self.node_to_zone = {node: str(zone) for node, zone in names.items()}
+        capacities = param_dict.get("atc_data")
+        tables = param_dict.get("flow_based_data") or {}
+        settings = param_dict.get("flow_based_regions") or {}
+        if (settings and not tables) or (
+            param_dict.get("atc_path") and capacities is None
+        ):
+            raise ValueError(
+                f"Market {market_id}: the files of atc_path and flow_based_regions are only "
+                "read by the CSV loader. Set atc_data and flow_based_data"
             )
-
-            # Informational log if input contains directional columns
-            if self.lines is not None:
-                has_directional = (
-                    "s_nom_forward" in self.lines.columns
-                    or "s_nom_reverse" in self.lines.columns
+        if capacities is None and not tables:
+            if zones and len(zones) > 1:
+                raise ValueError(
+                    f"Market {market_id} has several zones, but neither transfer capacities "
+                    "(atc_path) nor flow_based_regions. Lines are only used by "
+                    "nodal_clearing and redispatch"
                 )
-                if has_directional:
-                    logger.info(
-                        "Directional NTC columns detected in lines data. Asymmetric transfer limits will be applied."
-                    )
-        self.log_flows = self.marketconfig.param_dict.get("log_flows", False)
-        self.pricing_mechanism = self.marketconfig.param_dict.get(
-            "pricing_mechanism", "pay_as_clear"
+            self.nodes = zones or self.nodes
+            return
+        regions = []
+        for name, table in tables.items():
+            region = settings.get(name, {})
+            hubs, areas = region.get("virtual_hubs"), region.get("synchronous_areas")
+            regions.append(FlowBasedRegion(name, table, hubs, areas))
+        self.network = CouplingNetwork(
+            zones,
+            None if capacities is None else TransferCapacities(capacities),
+            regions,
         )
+        self.nodes = [z for z in self.network.zones if z in self.network.market_zones]
+        self.network.check_products(self._get_all_products())
+        logger.info("Network of market %s:\n%s", market_id, self.network.describe())
+
+    def _get_all_products(self) -> list[MarketProduct]:
+        """Returns the products of all auctions which take place during the simulation."""
+        opening_hours = self.marketconfig.opening_hours
+        last_time = opening_hours._until - self.marketconfig.opening_duration
+        products = {
+            (start, end)
+            for number, opening in enumerate(opening_hours)
+            # the market always opens once
+            if opening <= last_time
+            and (number == 0 or opening <= self.last_market_opening)
+            for start, end, _ in get_available_products(
+                self.marketconfig.market_products, opening
+            )
+        }
+        return sorted(products)
 
     def validate_orderbook(
         self, orderbook: Orderbook, agent_addr: AgentAddress
     ) -> None:
         """
-        Checks whether the bid types are valid and whether the volumes are within the maximum bid volume.
+        Checks whether the bid types are valid and whether the prices and volumes are within the limits.
 
         Args:
             orderbook (Orderbook): The orderbook to be validated.
@@ -458,6 +198,8 @@ class ComplexClearingRole(MarketRole):
         """
         market_id = self.marketconfig.market_id
         max_volume = self.marketconfig.maximum_bid_volume
+        max_price = self.marketconfig.maximum_bid_price
+        min_price = self.marketconfig.minimum_bid_price
 
         for order in orderbook:
             # if bid_type is None, set to default bid_type
@@ -475,7 +217,12 @@ class ComplexClearingRole(MarketRole):
         for order in orderbook:
             # Validate volumes
             if order["bid_type"] in ["BB", "LB"]:
-                for key, volume in order.get("volume", {}).items():
+                # orders with several volumes are only copied for the check above
+                order["price"] = min(max(order["price"], min_price), max_price)
+                volumes = order.get("volume")
+                # a single volume is checked together with the other orders
+                volumes = volumes if isinstance(volumes, dict) else {}
+                for key, volume in volumes.items():
                     if abs(volume) > max_volume:
                         logger.warning(
                             f"Market '{market_id}': Volume '{volume}' for key '{key}' exceeds max_volume {max_volume} in order {order}. Setting to max_volume."
@@ -484,370 +231,221 @@ class ComplexClearingRole(MarketRole):
 
             # Node validation
             node = order.get("node")
-            if node:
-                if self.zones_id:
-                    node = self.node_to_zone.get(node, self.nodes[0])
-                    order["node"] = node
+            if node is not None and node != "":
+                node = self.node_to_zone.get(node, node)
+                order["node"] = node
                 if node not in self.nodes:
                     logger.warning(
                         f"Market '{market_id}': Node '{node}' not in nodes list {self.nodes}. Setting to first node '{self.nodes[0]}'. Order details: {order}"
                     )
                     order["node"] = self.nodes[0]
             else:
-                if self.incidence_matrix is not None:
+                if self.network is not None:
                     logger.warning(
                         f"Market '{market_id}': Order without a node, setting node to the first node '{self.nodes[0]}'. Please check the bidding strategy if correct node is set. Order details: {order}"
                     )
                     order["node"] = self.nodes[0]
                 else:
                     logger.warning(
-                        f"Market '{market_id}': Order without a node and no incidence matrix, setting node to 'node0'. Order details: {order}"
+                        f"Market '{market_id}': Order without a node and no network, setting node to 'node0'. Order details: {order}"
                     )
                     order["node"] = "node0"
 
     def clear(
-        self, orderbook: Orderbook, market_products
-    ) -> tuple[Orderbook, Orderbook, list[dict]]:
+        self, orderbook: Orderbook, market_products: list[MarketProduct]
+    ) -> tuple[Orderbook, Orderbook, list[dict], dict]:
         """
-        Implements pay-as-clear with more complex bid structures, including acceptance ratios, bid types, and profiled volumes.
+        Clears the market with uniform prices or, if configured, with the prices of the bids.
 
         Args:
             orderbook (Orderbook): The orderbook to be cleared.
             market_products (list[MarketProduct]): The products to be traded.
 
-        Raises:
-            Exception: If the problem is infeasible.
-
         Returns:
-            accepted_orders (Orderbook): The accepted orders.
-            rejected_orders (Orderbook): The rejected orders.
-            meta (list[dict]): The market clearing results.
-            flows (dict): The power flows on the lines.
+            tuple[Orderbook, Orderbook, list[dict], dict]: The accepted orders, the rejected
+            orders, the market clearing results and the flows over the borders.
 
-        Note:
-            First the market clearing is solved using the cost minimization with the pyomo model market_clearing_opt.
-            Then the market clearing prices are extracted from the solved model as dual variables of the energy balance constraint.
-            Next the surplus of each order and its children is calculated and orders with negative surplus are removed from the orderbook.
-            This is repeated until all orders remaining in the orderbook have positive surplus.
-            Optional additional fields are: min_acceptance_ratio, parent_bid_id, node
+        Raises:
+            RuntimeError: If the solver finds no solution.
         """
-
         if len(orderbook) == 0:
-            return [], [], []
+            return [], [], [], {}
 
-        # tie-breaking rule: deterministic sort order; reproducible but always favours the same bids.
         orderbook.sort(key=itemgetter("start_time", "end_time", "only_hours"))
-
-        # create a list of all orders linked as child to a bid
-        child_orders = []
-        for order in orderbook:
-            order["accepted_price"] = {}
-            order["accepted_volume"] = {}
-            # get child linked bids
-            if "parent_bid_id" in order.keys() and order["parent_bid_id"] is not None:
-                # check whether the parent bid is in the orderbook
-                parent_bid_id = order["parent_bid_id"]
-                parent_bid = next(
-                    (bid for bid in orderbook if bid["bid_id"] == parent_bid_id), None
-                )
-                if parent_bid is None:
-                    order["parent_bid_id"] = None
-                    logger.warning(f"Parent bid {parent_bid_id} not in orderbook")
-                else:
-                    child_orders.append(order)
-
-        with_linked_bids = bool(child_orders)
-
-        rejected_orders: Orderbook = []
-
-        mode = "default"
-        if "min_acceptance_ratio" in self.marketconfig.additional_fields:
-            mode = "with_min_acceptance_ratio"
-
-        # solve the market clearing problem
-        while True:
-            # solve the optimization with the current orderbook
-            instance, results = market_clearing_opt(
-                orders=orderbook,
-                market_products=market_products,
-                mode=mode,
-                with_linked_bids=with_linked_bids,
-                incidence_matrix=self.incidence_matrix,
-                lines=self.lines,
-                directional_capacities=self.directional_capacities,
-                solver=self.solver,
-                solver_options=self.solver_options,
+        self._prepare_links(orderbook)
+        use_min_ratio = "min_acceptance_ratio" in self.marketconfig.additional_fields
+        if not use_min_ratio and any(o.get("min_acceptance_ratio") for o in orderbook):
+            logger.warning(
+                f"Market {self.marketconfig.market_id}: min_acceptance_ratio is ignored, as "
+                "it is not part of additional_fields"
             )
 
-            if results.solver.termination_condition == TerminationCondition.infeasible:
-                raise Exception("infeasible")
-
-            # extract dual from model.energy_balance
-            market_clearing_prices = {}
-            for node in self.nodes:
-                market_clearing_prices[node] = {
-                    t: instance.dual[instance.energy_balance[node, t]]
-                    for t in instance.T
-                }
-
-            # check the surplus of each order and remove those with negative surplus
-            orders_surplus = []
-            for order in orderbook:
-                children = []
-                if with_linked_bids:
-                    children = [
-                        child
-                        for child in child_orders
-                        if child["parent_bid_id"] == order["bid_id"]
-                    ]
-
-                order_surplus = calculate_order_surplus(
-                    order, market_clearing_prices, instance, children
-                )
-
-                # correct rounding
-                if order_surplus != 0 and abs(order_surplus) < EPS:
-                    order_surplus = 0
-
-                orders_surplus.append(order_surplus)
-
-                # remove orders with negative profit
-                if order_surplus < 0:
-                    rejected_orders.append(order)
-                    orderbook.remove(order)
-                    rejected_orders.extend(children)
-                    for child in children:
-                        orderbook.remove(child)
-
-            # check if all orders have positive surplus
-            if all(order_surplus >= 0 for order_surplus in orders_surplus):
-                break
-
-        accepted_orders, rejected_orders, meta, flows = extract_results(
-            model=instance,
+        products = [product[0] for product in market_products]
+        network, zones = Network.empty(len(products)), list(self.nodes)
+        border_ids, element_ids = [], []
+        if self.network is not None:
+            network, element_ids = self.network.get(market_products)
+            zones, border_ids = self.network.zones, self.network.border_ids
+        hours = [
+            (end - start) / timedelta(hours=1) for start, end, _ in market_products
+        ]
+        result = MarketCoupling(
             orders=orderbook,
-            rejected_orders=rejected_orders,
-            market_products=market_products,
-            market_clearing_prices=market_clearing_prices,
-            pricing_mechanism=self.pricing_mechanism,
-            log_flows=self.log_flows,
+            products=products,
+            hours=np.array(hours),
+            zones=zones,
+            network=network,
+            price_min=self.marketconfig.minimum_bid_price,
+            price_max=self.marketconfig.maximum_bid_price,
+            use_min_ratio=use_min_ratio,
+            solver_name=self.solver_name,
+            solver_options=self.solver_options,
+            gap=self.optimality_gap,
+            max_rounds=self.max_rounds,
+        ).solve()
+        distance = result.bound - result.welfare
+        if not result.has_valid_prices:
+            logger.warning(
+                f"Market {self.marketconfig.market_id}, {products[0]}: No prices within the "
+                "limits of the market fit to the volumes, they are cut off at the limits"
+            )
+        logger.log(
+            logging.INFO if distance > result.accepted_distance else logging.DEBUG,
+            "Market %s: up to %.0f € below the highest possible surplus, %s",
+            self.marketconfig.market_id,
+            distance,
+            result.stats,
         )
-
-        self.all_orders = []
-
+        accepted_orders, rejected_orders, meta = extract_results(
+            result,
+            orderbook,
+            market_products,
+            list(self.nodes),
+            self.pricing_mechanism,
+        )
+        flows = {}
+        if self.log_flows:
+            for border, values in zip(border_ids, result.flow.tolist()):
+                flows |= {
+                    (start, border): flow for start, flow in zip(products, values)
+                }
+            # load of the critical elements by the exchange in the flow-based region
+            for (number, element), load in zip(
+                element_ids, result.element_load.tolist()
+            ):
+                flows[products[number], element] = load
         return accepted_orders, rejected_orders, meta, flows
 
-
-def calculate_order_surplus(
-    order: dict,
-    market_clearing_prices: dict,
-    instance: pyo.ConcreteModel,
-    children: list[dict],
-):
-    """
-    Calculates the surplus of an order given the market clearing prices and results of the market clearing.
-
-    Args:
-        order (dict): The order
-        market_clearing_prices (dict): The market clearing prices.
-        instance (pyomo.core.base.PyomoModel.ConcreteModel): The solved pyomo model containing the results of the market clearing.
-        children (list[dict]): The linked child bids of the given order.
-
-    Returns:
-        float: The surplus of the order as (market_clearing_price - order_price) * order_volume * order_acceptance
-
-    Note:
-        The surplus of children linked to the given order is added if it is positive to account for the rule that children can 'save' their parent bid.
-    """
-
-    order_surplus = 0
-
-    # calculate the surplus of simple bids
-    if order["bid_type"] == "SB":
-        if (
-            pyo.value(instance.xs[order["bid_id"]]) < EPS
-            or abs(
-                market_clearing_prices[order["node"]][order["start_time"]]
-                - order["price"]
-            )
-            < EPS
-        ):
-            order_surplus = 0
-        else:
-            order_surplus = (
-                (
-                    market_clearing_prices[order["node"]][order["start_time"]]
-                    - order["price"]
-                )
-                * order["volume"]
-                * pyo.value(instance.xs[order["bid_id"]])
-            )
-    # calculate the surplus of block bidx
-    elif order["bid_type"] in ["BB", "LB"]:
-        bid_volume = sum(order["volume"].values())
-        if pyo.value(instance.xb[order["bid_id"]]) < EPS:
-            order_surplus = 0
-        else:
-            order_surplus = (
-                sum(
-                    market_clearing_prices[order["node"]][t] * v
-                    for t, v in order["volume"].items()
-                )
-                - order["price"] * bid_volume
-            ) * pyo.value(instance.xb[order["bid_id"]])
-
-        # add the surplus of child linked bids if it is positive
-        for child_order in children:
-            child_surplus = (
-                sum(
-                    market_clearing_prices[child_order["node"]][t] * v
-                    for t, v in child_order["volume"].items()
-                )
-                - child_order["price"] * bid_volume
-            ) * pyo.value(instance.xb[child_order["bid_id"]])
-            if child_surplus > 0:
-                order_surplus += child_surplus
-
-    # correct rounding
-    if order_surplus != 0 and abs(order_surplus) < EPS:
-        order_surplus = 0
-
-    return order_surplus
+    def _prepare_links(self, orderbook: Orderbook) -> None:
+        """Removes links to parents which are not part of the orderbook."""
+        bid_ids = {order["bid_id"] for order in orderbook}
+        for order in orderbook:
+            parent = order.get("parent_bid_id")
+            if parent is not None and parent not in bid_ids:
+                order["parent_bid_id"] = None
+                logger.warning(f"Parent bid {parent} not in orderbook")
 
 
 def extract_results(
-    model: pyo.ConcreteModel,
+    result: CouplingResult,
     orders: Orderbook,
-    rejected_orders: Orderbook,
     market_products: list[MarketProduct],
-    market_clearing_prices: dict,
+    nodes: list,
     pricing_mechanism: str = "pay_as_clear",
-    log_flows: bool = False,
-):
+) -> tuple[Orderbook, Orderbook, list[dict]]:
     """
-    Extracts the results of the market clearing from the solved pyomo model.
+    Writes the result of the market coupling to the orders.
 
     Args:
-        model (pyomo.core.base.PyomoModel.ConcreteModel): The solved pyomo model containing the results of the market clearing
-        orders (Orderbook): List of the orders
-        rejected_orders (Orderbook): List of the rejected orders
-        market_products (list[MarketProduct]): The products to be traded
-        market_clearing_prices (dict): The market clearing prices
+        result (CouplingResult): The result of the market coupling.
+        orders (Orderbook): The orders in the sequence used for the market coupling.
+        market_products (list[MarketProduct]): The products to be traded.
+        nodes (list): The nodes or zones of the market.
+        pricing_mechanism (str): Either ``pay_as_clear`` or ``pay_as_bid``.
 
     Returns:
-        tuple[Orderbook, Orderbook, list[dict]]: The accepted orders, rejected orders, and meta information
-
+        tuple[Orderbook, Orderbook, list[dict]]: The accepted orders, the rejected orders and
+        the meta information.
     """
-    if pricing_mechanism not in ["pay_as_clear", "pay_as_bid"]:
-        raise ValueError(f"Invalid pricing mechanism {pricing_mechanism}")
-
+    starts = [product[0] for product in market_products]
+    column = {start: i for i, start in enumerate(starts)}
+    row = {node: i for i, node in enumerate(nodes)}
+    prices = result.price.tolist()
+    supply = np.zeros(result.price.shape)
+    demand = np.zeros(result.price.shape)
     accepted_orders: Orderbook = []
-    meta = []
+    rejected_orders: Orderbook = []
 
-    supply_volume_dict = {node: {t: 0.0 for t in model.T} for node in model.nodes}
-    demand_volume_dict = {node: {t: 0.0 for t in model.T} for node in model.nodes}
-
-    for order in orders:
-        if order["bid_type"] == "SB":
-            acceptance = model.xs[order["bid_id"]].value
-            acceptance = 0 if acceptance < EPS else acceptance
-
-            # set the accepted volume and price for each simple bid
-            order["accepted_volume"] = acceptance * order["volume"]
-            if pricing_mechanism == "pay_as_clear":
-                order["accepted_price"] = market_clearing_prices[order["node"]][
-                    order["start_time"]
-                ]
-            elif pricing_mechanism == "pay_as_bid":
-                order["accepted_price"] = order["price"]
-
-            # calculate the total cleared supply and demand volume
-            if order["accepted_volume"] > 0:
-                supply_volume_dict[order["node"]][order["start_time"]] += order[
-                    "accepted_volume"
-                ]
-            else:
-                demand_volume_dict[order["node"]][order["start_time"]] += order[
-                    "accepted_volume"
-                ]
-
-        elif order["bid_type"] in ["BB", "LB"]:
-            acceptance = model.xb[order["bid_id"]].value
-            acceptance = 0 if acceptance < EPS else acceptance
-
-            # set the accepted volume and price for each block bid
-            for start_time, volume in order["volume"].items():
-                order["accepted_volume"][start_time] = acceptance * volume
-                if pricing_mechanism == "pay_as_clear":
-                    order["accepted_price"][start_time] = market_clearing_prices[
-                        order["node"]
-                    ][start_time]
-                elif pricing_mechanism == "pay_as_bid":
-                    order["accepted_price"][start_time] = order["price"]
-
-                # calculate the total cleared supply and demand volume
-                if order["accepted_volume"][start_time] > 0:
-                    supply_volume_dict[order["node"]][start_time] += order[
-                        "accepted_volume"
-                    ][start_time]
-                else:
-                    demand_volume_dict[order["node"]][start_time] += order[
-                        "accepted_volume"
-                    ][start_time]
-
-        if acceptance > 0:
-            accepted_orders.append(order)
-        else:
+    for order, ratio in zip(orders, result.ratio.tolist()):
+        is_single = not isinstance(order["volume"], dict)
+        if ratio < RATIO_TOLERANCE:
+            zero = 0 if is_single else dict.fromkeys(order["volume"], 0)
+            order["accepted_volume"] = zero
+            order["accepted_price"] = zero if is_single else dict(zero)
             rejected_orders.append(order)
+            continue
 
-    for order in rejected_orders:
-        # set the accepted volume and price for each rejected order to zero
-        if order["bid_type"] == "SB":
-            order["accepted_volume"] = 0
-            order["accepted_price"] = 0
+        zone = row[order["node"]]
+        volumes = (
+            {order["start_time"]: order["volume"]} if is_single else order["volume"]
+        )
+        accepted = {start: ratio * volume for start, volume in volumes.items()}
+        for start, volume in accepted.items():
+            side = supply if volume > 0 else demand
+            side[zone, column[start]] += volume
+        if pricing_mechanism == "pay_as_clear":
+            price = {start: prices[zone][column[start]] for start in volumes}
+        else:
+            price = dict.fromkeys(volumes, order["price"])
+        if is_single:
+            accepted, price = accepted[order["start_time"]], price[order["start_time"]]
+        order["accepted_volume"] = accepted
+        order["accepted_price"] = price
+        accepted_orders.append(order)
 
-        elif order["bid_type"] in ["BB", "LB"]:
-            order["accepted_volume"] = {t: 0 for t in order["volume"].keys()}
-            order["accepted_price"] = {t: 0 for t in order["volume"].keys()}
+    meta = create_meta(result.price, supply, -demand, market_products, nodes)
+    return accepted_orders, rejected_orders, meta
 
-    # write the meta information for each hour of the clearing period
-    for node in market_clearing_prices.keys():
-        for product in market_products:
-            t = product[0]
 
-            clear_price = market_clearing_prices[node][t]
+def create_meta(
+    price: np.ndarray,
+    supply: np.ndarray,
+    demand: np.ndarray,
+    market_products: list[MarketProduct],
+    nodes: list,
+) -> list[dict]:
+    """
+    Creates the meta information of each node and product.
 
-            supply_volume = supply_volume_dict[node][t]
-            demand_volume = demand_volume_dict[node][t]
-            duration_hours = (product[1] - product[0]) / timedelta(hours=1)
+    Args:
+        price (np.ndarray): Prices in €/MWh, shape (nodes, products) like the other arrays.
+        supply (np.ndarray): Accepted supply in MW.
+        demand (np.ndarray): Accepted demand in MW.
+        market_products (list[MarketProduct]): The products to be traded.
+        nodes (list): The nodes or zones of the market.
 
+    Returns:
+        list[dict]: The meta information.
+    """
+    meta = []
+    for i, node in enumerate(nodes):
+        for j, (start, end, only_hours) in enumerate(market_products):
+            hours = (end - start) / timedelta(hours=1)
+            supply_volume, demand_volume = float(supply[i, j]), float(demand[i, j])
+            node_price = float(price[i, j])
             meta.append(
                 {
                     "supply_volume": supply_volume,
-                    "demand_volume": -demand_volume,
-                    "demand_volume_energy": -demand_volume * duration_hours,
-                    "supply_volume_energy": supply_volume * duration_hours,
-                    "price": clear_price,
-                    "max_price": clear_price,
-                    "min_price": clear_price,
+                    "demand_volume": demand_volume,
+                    "demand_volume_energy": demand_volume * hours,
+                    "supply_volume_energy": supply_volume * hours,
+                    "price": node_price,
+                    "max_price": node_price,
+                    "min_price": node_price,
                     "node": node,
-                    "product_start": product[0],
-                    "product_end": product[1],
-                    "only_hours": product[2],
+                    "product_start": start,
+                    "product_end": end,
+                    "only_hours": only_hours,
                 }
             )
-
-    flows_filtered = {}
-
-    if log_flows:
-        # extract flows
-
-        # Check if the model has the 'flows' attribute
-        if hasattr(model, "flows"):
-            flows = model.flows
-
-            flows_filtered = {
-                index: flow.value for index, flow in flows.items() if not flow.stale
-            }
-
-    return accepted_orders, rejected_orders, meta, flows_filtered
+    return meta

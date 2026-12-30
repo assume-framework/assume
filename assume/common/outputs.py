@@ -606,7 +606,10 @@ class WriteOutput(Role):
                 return f"SRID=4326;LINESTRING ({translate_dict[row['bus0']]}, {translate_dict[row['bus1']]})"
 
             # Apply the function to each row
-            grid["lines"]["wkt_srid_4326"] = grid["lines"].apply(create_line, axis=1)
+            if grid["lines"] is not None:
+                grid["lines"]["wkt_srid_4326"] = grid["lines"].apply(
+                    create_line, axis=1
+                )
 
             grid_col = "node" if "node" in grid["generators"].columns else "bus"
             grid["generators"]["wkt_srid_4326"] = grid["generators"][grid_col].apply(
