@@ -227,6 +227,24 @@ def test_powerplant_feedback(power_plant_1, mock_market_config):
     assert max_power[0] == 1000
 
 
+def test_average_operating_time(power_plant_1):
+    """Average length of the operating periods, each time step is counted once."""
+    index = power_plant_1.index
+    power_plant_1.outputs["energy"].loc[index[0] : index[3]] = [500, 500, 0, 500]
+
+    power_plant_1.update_avg_op_time(index[0])
+    assert power_plant_1.avg_op_time == 0  # the current step is not final yet
+    power_plant_1.update_avg_op_time(index[1])
+    assert power_plant_1.avg_op_time == 1
+    power_plant_1.update_avg_op_time(index[2])
+    power_plant_1.update_avg_op_time(index[2])  # second market at the same time
+    assert power_plant_1.avg_op_time == 2
+    power_plant_1.update_avg_op_time(index[3])
+    assert power_plant_1.avg_op_time == 2
+    power_plant_1.update_avg_op_time(index[3] + index.freq)
+    assert power_plant_1.avg_op_time == 1.5  # two steps and one step
+
+
 def test_powerplant_ramping(power_plant_1):
     power_plant_1.ramp_down = 100  # MW/timestep
     power_plant_1.ramp_up = 200

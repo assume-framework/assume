@@ -107,6 +107,9 @@ When the outputs are stored in CSV files, the data is organized in a similar str
 .. note::
   The columns for all unit_meta like `power_plant_meta` and `storage_meta` are not listed here. Their structure is dictated by the ``as_dict`` method in the respective unit classes.
 
+.. note::
+  ``energy_generation_costs``, ``starting_costs``, ``total_costs`` and the cashflows (``energy_cashflow``, ``capacity_pos_cashflow``, ...) are in € per time step.
+
 .. _dsm-output-tables:
 
 DSM Output Tables

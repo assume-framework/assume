@@ -62,8 +62,12 @@ class BaseUnit:
         self.outputs = defaultdict(lambda: FastSeries(value=0.0, index=self.index))
         # series does not like to convert from tensor to float otherwise
 
+        # average length of the operating periods until now in time steps
         self.avg_op_time = 0
         self.total_op_time = 0
+        self.total_starts = 0
+        # position of the first time step which is not counted yet
+        self._op_time_position = 0
 
     def calculate_bids(
         self,
@@ -183,7 +187,8 @@ class BaseUnit:
         self, start: datetime, end: datetime, product_type: str
     ) -> None:
         """
-        Calculates the generation cost for a specific product type within the given time range.
+        Calculates the generation cost for a specific product type within the given time range
+        in € per time step.
 
         Like label-based slicing in pandas, both start and end are inclusive.
         A start between two index steps is rounded up to the next step.
@@ -203,7 +208,12 @@ class BaseUnit:
             self.calculate_marginal_cost(t, product_data[idx])
             for idx, t in enumerate(self.index[start:end])
         ]
-        generation_costs = np.abs(marginal_costs * product_data)
+        # charging a storage or consumption is negative power, but causes costs as well
+        generation_costs = (
+            marginal_costs
+            * np.abs(product_data)
+            * (self.index.freq / timedelta(hours=1))
+        )
         self.outputs[f"{product_type}_generation_costs"].loc[start:end] = (
             generation_costs
         )
@@ -290,7 +300,11 @@ class BaseUnit:
 
     def calculate_cashflow(self, product_type: str, orderbook: Orderbook):
         """
-        Calculates the cashflow for the given product type.
+        Calculates the cashflow for the given product type in € per time step.
+
+        The price of energy products is in €/MWh, so the cashflow depends on the length of the
+        time step. The price of other products like reserve capacity is in €/MW for the whole
+        product, so the cashflow is distributed evenly over its time steps.
 
         Args:
             product_type: The product type.
@@ -314,10 +328,41 @@ class BaseUnit:
                     order.get("accepted_price", 0) * order.get("accepted_volume", 0)
                 )
 
-            elapsed_intervals = (end - start) / self.index.freq
+            if product_type.startswith("energy"):
+                factor = self.index.freq / timedelta(hours=1)
+            else:
+                # block bids have a volume and a price for each of their products
+                volume = order.get("accepted_volume")
+                products = len(volume) if isinstance(volume, dict) else 1
+                factor = products * self.index.freq / (end - start)
             self.outputs[f"{product_type}_cashflow"].loc[start:end_excl] += (
-                cashflow * elapsed_intervals
+                cashflow * factor
             )
+
+    def update_avg_op_time(self, end: datetime) -> None:
+        """
+        Updates the average length of the operating periods from the executed dispatch.
+
+        Each time step is counted once, independent of the number of markets. The current
+        step is not counted yet, as a market clearing at the same time may still change it.
+
+        Args:
+            end (datetime.datetime): The current time, all steps before are executed.
+        """
+        first = self._op_time_position
+        last = min(self.index.get_idx_from_date(end), len(self.index))
+        if last <= first:
+            return
+        running = self.outputs["energy"].data[max(first - 1, 0) : last] > 0
+        if first == 0:
+            # the unit is assumed to be off before the simulation
+            running = np.insert(running, 0, False)
+
+        self.total_starts += int((running[1:] & ~running[:-1]).sum())
+        self.total_op_time += int(running[1:].sum())
+        self._op_time_position = last
+        if self.total_starts > 0:
+            self.avg_op_time = self.total_op_time / self.total_starts
 
     def get_starting_costs(self, op_time: int) -> float:
         """

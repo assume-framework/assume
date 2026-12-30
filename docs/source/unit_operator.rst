@@ -51,7 +51,7 @@ as a single strategic agent across all units it manages.
 ASSUME provides two levels of general portfolio strategies, both defined in :mod:`assume.strategies.portfolio_strategies`:
 
 - :class:`~assume.strategies.portfolio_strategies.UnitsOperatorDirectStrategy` — passes each unit's individual bids through unchanged, simply aggregating them into a single orderbook.
-- :class:`~assume.strategies.portfolio_strategies.UnitsOperatorEnergyHeuristicCournotStrategy` — applies a Cournot-style markup on top of each unit's marginal cost bid, scaled by the total capacity of the operator's portfolio.
+- :class:`~assume.strategies.portfolio_strategies.UnitsOperatorEnergyHeuristicCournotStrategy` — applies a Cournot-style markup on top of the marginal cost bid of each generation unit, scaled by the total generation capacity of the operator's portfolio.
 
 Portfolio Reinforcement Learning
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
